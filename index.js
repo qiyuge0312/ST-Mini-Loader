@@ -1,4 +1,3 @@
-
 (function() {
     "use strict";
 
@@ -31,6 +30,48 @@
     var pipVideo = null;
     var pipStream = null;
     var docPipWin = null;
+
+    // 核心净水器：彻底剥离角色卡状态栏/前端美化里的 <script>、<style>、HTML标签及残留JS代码，只留纯剧情正文
+    function cleanStoryText(rawStr) {
+        if (!rawStr || typeof rawStr !== "string") {
+            return "";
+        }
+        var s = rawStr;
+        // 1. 移除完整的 <script>...</script> 和 <style>...</style> 块
+        s = s.replace(/<script[\s\S]*?<\/script>/gi, "");
+        s = s.replace(/<style[\s\S]*?<\/style>/gi, "");
+        // 2. 移除流式生成途中尚未闭合的 <script... 或 <style... 尾巴
+        s = s.replace(/<script[\s\S]*$/gi, "");
+        s = s.replace(/<style[\s\S]*$/gi, "");
+        // 3. 移除代码块里的 html/js 前端代码 (如 ```html ... ```)
+        s = s.replace(/```(?:html|javascript|js|css)[\s\S]*?```/gi, "");
+        s = s.replace(/```(?:html|javascript|js|css)[\s\S]*$/gi, "");
+        // 4. 移除所有普通 HTML 标签
+        s = s.replace(/<\/?[a-zA-Z][^>]*>/g, "");
+        // 5. 移除暴露在外的常见前端 DOM 操作代码行（防止正则替换掉 <script> 标签后裸露的 JS 代码）
+        s = s.replace(/^.*(?:document\.getElementById|document\.querySelector|window\.addEventListener|parsed\.base\.|innerText\s*=|innerHTML\s*=|const\s+\w+\s*=|let\s+\w+\s*=|var\s+\w+\s*=|function\s*\().*$/gm, "");
+        // 6. 压缩多余空白
+        s = s.replace(/\s+/g, " ").trim();
+        return s;
+    }
+
+    // 从 DOM 节点中提取干净正文（物理剔除 script/style/美化容器节点）
+    function extractCleanTextFromNode(mesTextNode) {
+        if (!mesTextNode) {
+            return "";
+        }
+        try {
+            var clone = mesTextNode.cloneNode(true);
+            var junk = clone.querySelectorAll("script, style, noscript, iframe, svg, canvas, code, pre");
+            for (var i = 0; i < junk.length; i++) {
+                junk[i].remove();
+            }
+            var raw = clone.innerText || clone.textContent || "";
+            return cleanStoryText(raw);
+        } catch (e) {
+            return cleanStoryText(mesTextNode.innerText || "");
+        }
+    }
 
     function snapshotExistingMessages() {
         knownMesIds.clear();
@@ -99,8 +140,8 @@
         pipCtx.lineTo(w - 20, 90);
         pipCtx.stroke();
 
-        var clean = currentText ? currentText.replace(/\s+/g, " ").slice(-110) : "";
-        var preview = clean || (isGenerating ? "正在等待模型吐字..." : "切到微信/抖音也能实时看进度");
+        var clean = currentText ? currentText.slice(-110) : "";
+        var preview = clean || (isGenerating ? "正在等待模型吐出正文..." : "切到微信/抖音也能实时看进度");
 
         pipCtx.fillStyle = "#f0f2f8";
         pipCtx.font = "20px sans-serif";
@@ -382,8 +423,8 @@
             metaEl.textContent = currentCharCount + " 字 · " + elapsed + "s";
         }
         if (bodyEl) {
-            var clean = currentText ? currentText.replace(/\s+/g, " ").slice(-cfg.previewChars) : "";
-            bodyEl.textContent = clean || (isGenerating ? "等待模型返回第一个字符..." : "暂无生成任务");
+            var clean = currentText ? currentText.slice(-cfg.previewChars) : "";
+            bodyEl.textContent = clean || (isGenerating ? "等待模型返回正文字符..." : "暂无生成任务");
         }
 
         if (docPipWin && !docPipWin.closed && docPipWin.document) {
@@ -398,7 +439,7 @@
                 m.textContent = "字数: " + currentCharCount + " 字 | 耗时: " + elapsed + " 秒";
             }
             if (c) {
-                c.textContent = currentText ? currentText.replace(/\s+/g, " ").slice(-120) : (isGenerating ? "正在等待模型吐字..." : "已就绪");
+                c.textContent = currentText ? currentText.slice(-120) : (isGenerating ? "正在等待模型吐出正文..." : "已就绪");
             }
         }
     }
@@ -419,10 +460,10 @@
         if (activeTargetNode) {
             var mesText = activeTargetNode.querySelector(".mes_text");
             if (mesText) {
-                var raw = (mesText.innerText || mesText.textContent || "").trim();
-                if (raw.length > 0) {
-                    currentText = raw;
-                    currentCharCount = raw.length;
+                var cleanDomText = extractCleanTextFromNode(mesText);
+                if (cleanDomText.length > 0) {
+                    currentText = cleanDomText;
+                    currentCharCount = cleanDomText.length;
                 }
             }
         }
@@ -471,12 +512,11 @@
             onGenerationStart();
         }
         if (typeof tk === "string" && tk.length > 0) {
-            if (tk.length >= currentText.length) {
-                currentText = tk;
-            } else {
-                currentText += tk;
+            var cleaned = cleanStoryText(tk);
+            if (cleaned.length > 0) {
+                currentText = cleaned;
+                currentCharCount = cleaned.length;
             }
-            currentCharCount = currentText.length;
         }
         pollStreamingDom();
     }
@@ -556,7 +596,7 @@
         html += "<button id='st-ml-cfg-test-pip' class='menu_button' type='button' style='flex:1;'>📺 启动跨屏画中画</button>";
         html += "<button id='st-ml-cfg-reset-pos' class='menu_button' type='button' style='flex:1;'>🔄 重置小窗位置</button>";
         html += "</div>";
-        html += "<small style='opacity:0.75;line-height:1.4;'>提示：右上角自带「✨ 预览:开 | 📺 跨屏v2」快捷胶囊；跨屏模式采用零音轨视频流，切后台看进度不会暂停手机音乐。</small>";
+        html += "<small style='opacity:0.75;line-height:1.4;'>提示：右上角自带「✨ 预览:开 | 📺 跨屏v2」快捷胶囊；已内置前端代码过滤器，自动屏蔽状态栏 JS/HTML 代码。</small>";
         html += "</div>";
 
         wrap.innerHTML = html;
