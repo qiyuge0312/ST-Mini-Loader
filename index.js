@@ -7,9 +7,13 @@
     var defaultSettings = {
         enabled: true,
         pipEnabled: false,
+        showPill: true,
+        pillCollapsed: false,
         charLimit: 140,
         posX: 20,
-        posY: 80
+        posY: 80,
+        pillX: -1,
+        pillY: 52
     };
 
     var settings = Object.assign({}, defaultSettings);
@@ -40,7 +44,6 @@
     var pipStream = null;
     var docPipWindow = null;
     var isPipActive = false;
-    var videoWarmedUp = false;
 
     function cleanStoryText(rawStr) {
         if (!rawStr) { return ""; }
@@ -94,9 +97,14 @@
             "#st-ml-footer { display: flex; align-items: center; justify-content: space-between; padding: 6px 12px 8px; font-size: 11px; color: #9ca3af; border-top: 1px solid rgba(255, 255, 255, 0.06); }",
             ".st-ml-btn { cursor: pointer; padding: 2px 7px; border-radius: 6px; background: rgba(255, 255, 255, 0.12); color: #fff; border: none; font-size: 11px; }",
             ".st-ml-btn:hover { background: rgba(255, 255, 255, 0.24); }",
-            "#st-ml-quick-pill { position: fixed; right: 12px; top: 52px; z-index: 2147483639; display: flex; align-items: center; background: rgba(20, 22, 30, 0.88); border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 20px; padding: 3px 5px; box-shadow: 0 4px 12px rgba(0,0,0,0.4); font-size: 11px; color: #fff; user-select: none; touch-action: manipulation; }",
+            "#st-ml-quick-pill { position: fixed; z-index: 2147483639; display: flex; align-items: center; background: rgba(20, 22, 30, 0.88); border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 20px; padding: 3px 5px; box-shadow: 0 4px 12px rgba(0,0,0,0.4); font-size: 11px; color: #fff; user-select: none; touch-action: none; cursor: grab; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }",
+            "#st-ml-quick-pill:active { cursor: grabbing; }",
+            "#st-ml-quick-pill.collapsed { padding: 4px 7px; border-radius: 50%; opacity: 0.65; background: rgba(20, 22, 30, 0.75); }",
+            "#st-ml-quick-pill.collapsed:hover { opacity: 1; }",
             ".st-ml-pill-item { cursor: pointer; padding: 3px 7px; border-radius: 14px; transition: background 0.2s; white-space: nowrap; }",
             ".st-ml-pill-item.active { background: rgba(16, 185, 129, 0.28); color: #6ee7b7; font-weight: 600; }",
+            ".st-ml-pill-min { cursor: pointer; padding: 2px 6px; border-radius: 12px; color: #9ca3af; font-weight: bold; font-size: 12px; line-height: 1; }",
+            ".st-ml-pill-min:hover { color: #fff; background: rgba(255,255,255,0.15); }",
             ".st-ml-pill-sep { width: 1px; height: 12px; background: rgba(255,255,255,0.2); margin: 0 3px; }",
             "#st-ml-pip-modal { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2147483645; width: 320px; background: rgba(18, 20, 28, 0.98); border: 1px solid rgba(110, 231, 183, 0.45); border-radius: 16px; padding: 14px; color: #fff; box-shadow: 0 16px 40px rgba(0,0,0,0.75); display: none; text-align: center; font-size: 13px; }",
             "#st-ml-pip-modal h4 { margin: 0 0 8px; font-size: 14px; color: #6ee7b7; }",
@@ -162,7 +170,6 @@
             var p = pipVideo.play();
             if (p && p.catch) { p.catch(function () {}); }
         }
-        videoWarmedUp = true;
     }
 
     function wrapCanvasText(ctx, text, x, y, maxWidth, lineHeight, maxLines) {
@@ -329,11 +336,45 @@
         showAndroidGuideModal();
     }
 
+    function applyPillPosition(pill) {
+        if (!pill) { return; }
+        if (typeof settings.pillX === "number" && settings.pillX >= 0) {
+            var maxX = Math.max(10, window.innerWidth - 60);
+            var maxY = Math.max(10, window.innerHeight - 40);
+            var px = Math.max(4, Math.min(maxX, settings.pillX));
+            var py = Math.max(4, Math.min(maxY, settings.pillY || 52));
+            pill.style.left = px + "px";
+            pill.style.top = py + "px";
+            pill.style.right = "auto";
+        } else {
+            pill.style.right = "12px";
+            pill.style.top = (settings.pillY || 52) + "px";
+            pill.style.left = "auto";
+        }
+    }
+
     function updatePillUI() {
+        var pill = document.getElementById("st-ml-quick-pill");
         var btnToggle = document.getElementById("st-ml-pill-toggle");
         var btnPip = document.getElementById("st-ml-pill-pip");
+        var btnMin = document.getElementById("st-ml-pill-min");
+        var sep1 = document.getElementById("st-ml-pill-sep1");
+        var sep2 = document.getElementById("st-ml-pill-sep2");
         var chkEnable = document.getElementById("st-ml-ext-enable");
+        var chkShowPill = document.getElementById("st-ml-ext-show-pill");
+
+        if (pill) {
+            pill.style.display = settings.showPill !== false ? "flex" : "none";
+            if (settings.pillCollapsed) {
+                pill.classList.add("collapsed");
+            } else {
+                pill.classList.remove("collapsed");
+            }
+        }
+
+        var hideItems = !!settings.pillCollapsed;
         if (btnToggle) {
+            btnToggle.style.display = hideItems ? "none" : "inline-block";
             btnToggle.textContent = settings.enabled ? "✨ 预览:开" : "✨ 预览:关";
             if (settings.enabled) {
                 btnToggle.classList.add("active");
@@ -341,17 +382,24 @@
                 btnToggle.classList.remove("active");
             }
         }
+        if (sep1) { sep1.style.display = hideItems ? "none" : "inline-block"; }
         if (btnPip) {
-            btnPip.textContent = isPipActive ? "📺 跨屏:开" : "📺 跨屏v2";
+            btnPip.style.display = hideItems ? "none" : "inline-block";
+            btnPip.textContent = isPipActive ? "📺 跨屏:开" : "📺 跨屏";
             if (isPipActive) {
                 btnPip.classList.add("active");
             } else {
                 btnPip.classList.remove("active");
             }
         }
-        if (chkEnable) {
-            chkEnable.checked = !!settings.enabled;
+        if (sep2) { sep2.style.display = hideItems ? "none" : "inline-block"; }
+        if (btnMin) {
+            btnMin.textContent = hideItems ? "✨" : "−";
+            btnMin.title = hideItems ? "展开快捷胶囊 (可按住拖动)" : "收起为迷你圆点 (可按住拖动)";
         }
+
+        if (chkEnable) { chkEnable.checked = !!settings.enabled; }
+        if (chkShowPill) { chkShowPill.checked = settings.showPill !== false; }
     }
 
     function updateCardUI() {
@@ -441,6 +489,66 @@
         window.addEventListener("touchend", onEnd);
     }
 
+    function makePillDraggable(pill) {
+        var dragging = false;
+        var hasMoved = false;
+        var startX = 0;
+        var startY = 0;
+        var origX = 0;
+        var origY = 0;
+
+        function onStart(e) {
+            dragging = true;
+            hasMoved = false;
+            var pt = e.touches ? e.touches[0] : e;
+            startX = pt.clientX;
+            startY = pt.clientY;
+            var rect = pill.getBoundingClientRect();
+            origX = rect.left;
+            origY = rect.top;
+        }
+
+        function onMove(e) {
+            if (!dragging) { return; }
+            var pt = e.touches ? e.touches[0] : e;
+            var dx = pt.clientX - startX;
+            var dy = pt.clientY - startY;
+            if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
+                hasMoved = true;
+            }
+            if (!hasMoved) { return; }
+            var nx = origX + dx;
+            var ny = origY + dy;
+            nx = Math.max(4, Math.min(window.innerWidth - Math.max(40, pill.offsetWidth), nx));
+            ny = Math.max(4, Math.min(window.innerHeight - 36, ny));
+            pill.style.left = nx + "px";
+            pill.style.top = ny + "px";
+            pill.style.right = "auto";
+            settings.pillX = nx;
+            settings.pillY = ny;
+        }
+
+        function onEnd() {
+            if (!dragging) { return; }
+            dragging = false;
+            if (hasMoved) {
+                pill.dataset.justDragged = "1";
+                saveSettings();
+                setTimeout(function () {
+                    pill.dataset.justDragged = "0";
+                }, 80);
+            }
+        }
+
+        pill.addEventListener("mousedown", onStart);
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onEnd);
+
+        pill.addEventListener("touchstart", onStart, { passive: true });
+        window.addEventListener("touchmove", onMove, { passive: true });
+        window.addEventListener("touchend", onEnd);
+    }
+
     function buildExtensionSettingsPanel() {
         var container = document.getElementById("extensions_settings2") || document.getElementById("extensions_settings");
         if (!container || document.getElementById("st-ml-settings-drawer")) { return; }
@@ -450,13 +558,17 @@
         wrapper.className = "inline-drawer";
         wrapper.innerHTML = [
             '<div class="inline-drawer-toggle inline-drawer-header">',
-            '  <b>✨ 生成内容悬浮小窗 V7.2 (纯净只读版)</b>',
+            '  <b>✨ 生成内容悬浮小窗 V7.3 (自由拖拽版)</b>',
             '  <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>',
             '</div>',
             '<div class="inline-drawer-content" style="padding:10px;font-size:13px;line-height:1.7;">',
-            '  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:8px;">',
+            '  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:6px;">',
             '    <input type="checkbox" id="st-ml-ext-enable" />',
             '    <span>启用生成内容悬浮小窗</span>',
+            '  </label>',
+            '  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:8px;">',
+            '    <input type="checkbox" id="st-ml-ext-show-pill" />',
+            '    <span>显示悬浮快捷胶囊（胶囊可按住任意拖动，点 − 可收起为小圆点）</span>',
             '  </label>',
             '  <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">',
             '    <span>小窗预览截取字数：</span>',
@@ -465,7 +577,7 @@
             '  <div style="display:flex;flex-wrap:wrap;gap:8px;">',
             '    <div id="st-ml-ext-test-card" class="menu_button" style="padding:5px 10px;cursor:pointer;">👁️ 预览页内小窗</div>',
             '    <div id="st-ml-ext-open-pip" class="menu_button" style="padding:5px 10px;cursor:pointer;">📺 启动跨屏画中画</div>',
-            '    <div id="st-ml-ext-reset-pos" class="menu_button" style="padding:5px 10px;cursor:pointer;">🔄 重置小窗位置</div>',
+            '    <div id="st-ml-ext-reset-pos" class="menu_button" style="padding:5px 10px;cursor:pointer;">🔄 重置胶囊与小窗位置</div>',
             '  </div>',
             '</div>'
         ].join("");
@@ -480,6 +592,16 @@
                 saveSettings();
                 updatePillUI();
                 updateCardUI();
+            });
+        }
+
+        var chkPill = document.getElementById("st-ml-ext-show-pill");
+        if (chkPill) {
+            chkPill.checked = settings.showPill !== false;
+            chkPill.addEventListener("change", function () {
+                settings.showPill = chkPill.checked;
+                saveSettings();
+                updatePillUI();
             });
         }
 
@@ -522,6 +644,10 @@
             btnReset.addEventListener("click", function () {
                 settings.posX = 20;
                 settings.posY = 80;
+                settings.pillX = -1;
+                settings.pillY = 52;
+                settings.showPill = true;
+                settings.pillCollapsed = false;
                 saveSettings();
                 var card = document.getElementById("st-ml-float-card");
                 if (card) {
@@ -530,6 +656,9 @@
                     card.dataset.manualShow = "1";
                     card.style.display = "block";
                 }
+                var pill = document.getElementById("st-ml-quick-pill");
+                applyPillPosition(pill);
+                updatePillUI();
             });
         }
     }
@@ -584,13 +713,20 @@
             pill.id = "st-ml-quick-pill";
             pill.innerHTML = [
                 '<span class="st-ml-pill-item" id="st-ml-pill-toggle">✨ 预览:开</span>',
-                '<span class="st-ml-pill-sep"></span>',
-                '<span class="st-ml-pill-item" id="st-ml-pill-pip">📺 跨屏v2</span>'
+                '<span class="st-ml-pill-sep" id="st-ml-pill-sep1"></span>',
+                '<span class="st-ml-pill-item" id="st-ml-pill-pip">📺 跨屏</span>',
+                '<span class="st-ml-pill-sep" id="st-ml-pill-sep2"></span>',
+                '<span class="st-ml-pill-min" id="st-ml-pill-min" title="收起/展开胶囊">−</span>'
             ].join("");
             document.body.appendChild(pill);
 
+            applyPillPosition(pill);
+            makePillDraggable(pill);
+
             var pToggle = document.getElementById("st-ml-pill-toggle");
-            pToggle.addEventListener("click", function () {
+            pToggle.addEventListener("click", function (e) {
+                if (pill.dataset.justDragged === "1") { return; }
+                e.stopPropagation();
                 settings.enabled = !settings.enabled;
                 saveSettings();
                 updatePillUI();
@@ -606,9 +742,19 @@
             pPip.addEventListener("pointerdown", warmUpVideoSync);
             pPip.addEventListener("touchstart", warmUpVideoSync, { passive: true });
             pPip.addEventListener("click", function (e) {
+                if (pill.dataset.justDragged === "1") { return; }
                 e.preventDefault();
                 e.stopPropagation();
                 toggleCrossScreenPip();
+            });
+
+            var pMin = document.getElementById("st-ml-pill-min");
+            pMin.addEventListener("click", function (e) {
+                if (pill.dataset.justDragged === "1") { return; }
+                e.stopPropagation();
+                settings.pillCollapsed = !settings.pillCollapsed;
+                saveSettings();
+                updatePillUI();
             });
         }
 
