@@ -1,1 +1,578 @@
-(function(){const MODULE="st_mini_loader_v6";const def={enabled:true,showFab:true,mode:"float_hide"};function getCfg(){const ctx=SillyTavern.getContext();if(!ctx.extensionSettings[MODULE])ctx.extensionSettings[MODULE]=Object.assign({},def);return ctx.extensionSettings[MODULE]}function saveCfg(){SillyTavern.getContext().saveSettingsDebounced()}let box,fabWrap,fabText,pipBtn,bodyEl,timeEl,charEl,statusEl,timer=null,startTime=0,active=false,lastText="",curSec="0.0",origTitle=document.title;let initialMesIds=new Set(),hasReceivedNewToken=false,canvas,ctx2d,video,docPipWin=null,pipOpen=false,wakeLock=null;function initPipEngine(){if(canvas)return;canvas=document.createElement("canvas");canvas.width=480;canvas.height=270;ctx2d=canvas.getContext("2d");video=document.createElement("video");video.muted=true;video.defaultMuted=true;video.volume=0;video.playsInline=true;video.loop=true;video.setAttribute("muted","");video.setAttribute("playsinline","");video.setAttribute("webkit-playsinline","");video.style.cssText="position:fixed;bottom:0;right:0;width:4px;height:4px;opacity:0.01;pointer-events:none;z-index:-9999;";document.body.appendChild(video);renderCanvasFrame("🟢 酒馆跨屏小窗已就绪","切出浏览器或回到桌面，生成进度将在此实时滚动显示（纯静音零声道，绝不打断听歌/刷视频）");try{const stream=canvas.captureStream?canvas.captureStream(15):(canvas.mozCaptureStream?canvas.mozCaptureStream(15):null);if(stream){stream.getAudioTracks().forEach(t=>stream.removeTrack(t));video.srcObject=stream;video.play().catch(()=>{})}}catch(e){}video.addEventListener("enterpictureinpicture",()=>{pipOpen=true;updatePipBtnUI()});video.addEventListener("leavepictureinpicture",()=>{pipOpen=false;updatePipBtnUI()});video.addEventListener("webkitpresentationmodechanged",()=>{pipOpen=(video.webkitPresentationMode==="picture-in-picture");updatePipBtnUI()})}function updatePipBtnUI(){if(!pipBtn)return;if(pipOpen||(docPipWin&&!docPipWin.closed)){pipBtn.classList.add("active");pipBtn.textContent="📌 跨屏已置顶"}else{pipBtn.classList.remove("active");pipBtn.textContent="📺 跨屏窗"}}function renderCanvasFrame(title,content){if(ctx2d){ctx2d.fillStyle="#11141c";ctx2d.fillRect(0,0,canvas.width,canvas.height);ctx2d.fillStyle="#1e2433";ctx2d.fillRect(0,0,canvas.width,44);ctx2d.fillStyle=active?"#38bdf8":"#10b981";ctx2d.beginPath();ctx2d.arc(22,22,7,0,Math.PI*2);ctx2d.fill();ctx2d.fillStyle="#ffffff";ctx2d.font="bold 17px sans-serif";ctx2d.fillText(title,38,28);const stat=curSec+"s | "+lastText.length+" 字";ctx2d.fillStyle="#94a3b8";ctx2d.font="bold 15px sans-serif";ctx2d.fillText(stat,canvas.width-ctx2d.measureText(stat).width-16,28);ctx2d.fillStyle="#e2e8f0";ctx2d.font="16px sans-serif";const maxW=canvas.width-32,lineH=24;const clean=String(content||"").replace(/\r/g,"");const paras=clean.split("\n");let lines=[];for(let p of paras){let cur="";for(let ch of p){if(ctx2d.measureText(cur+ch).width>maxW){lines.push(cur);cur=ch}else{cur+=ch}}lines.push(cur)}if(lines.length>8)lines=lines.slice(lines.length-8);let y=74;for(let l of lines){ctx2d.fillText(l,16,y);y+=lineH}}if(docPipWin&&!docPipWin.closed){const tEl=docPipWin.document.getElementById("dp-title"),sEl=docPipWin.document.getElementById("dp-stat"),bEl=docPipWin.document.getElementById("dp-body");if(tEl)tEl.textContent=title;if(sEl)sEl.textContent=curSec+"s | "+lastText.length+" 字";if(bEl){bEl.textContent=String(content||"").slice(-600);bEl.scrollTop=bEl.scrollHeight}}}async function toggleCrossAppPip(){initPipEngine();if("wakeLock"in navigator&&!wakeLock){navigator.wakeLock.request("screen").then(w=>{wakeLock=w;w.addEventListener("release",()=>{wakeLock=null})}).catch(()=>{})}if(docPipWin&&!docPipWin.closed){docPipWin.close();docPipWin=null;pipOpen=false;updatePipBtnUI();return}if(document.pictureInPictureElement){await document.exitPictureInPicture().catch(()=>{});pipOpen=false;updatePipBtnUI();return}if(video.webkitPresentationMode==="picture-in-picture"){video.webkitSetPresentationMode("inline");pipOpen=false;updatePipBtnUI();return}renderCanvasFrame(active?"⏳ 正在生成回复...":"🟢 酒馆跨屏小窗待命中",lastText||"现在可以切去聊微信、刷视频或听歌，生成进度会在此实时滚动显示！");if("documentPictureInPicture"in window){try{docPipWin=await window.documentPictureInPicture.requestWindow({width:360,height:240});docPipWin.document.write(`<html><head><style>body{margin:0;background:#11141c;color:#e2e8f0;font-family:sans-serif;display:flex;flex-direction:column;height:100vh;overflow:hidden}#dp-hdr{background:#1e2433;padding:9px 12px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #334155}#dp-title{font-weight:bold;font-size:13px;color:#38bdf8}#dp-stat{font-size:12px;color:#94a3b8}#dp-body{padding:11px 12px;font-size:13px;line-height:1.55;overflow-y:auto;white-space:pre-wrap;word-break:break-word;flex:1}</style></head><body><div id="dp-hdr"><span id="dp-title">🟢 酒馆跨屏小窗</span><span id="dp-stat">0.0s | 0 字</span></div><div id="dp-body">切出浏览器后，生成进度会在此实时滚动显示...</div></body></html>`);docPipWin.document.close();docPipWin.addEventListener("pagehide",()=>{pipOpen=false;updatePipBtnUI()});pipOpen=true;updatePipBtnUI();return}catch(e){}}try{video.muted=true;await video.play();if(video.requestPictureInPicture){await video.requestPictureInPicture();pipOpen=true;updatePipBtnUI();return}if(video.webkitSupportsPresentationMode&&typeof video.webkitSetPresentationMode==="function"){video.webkitSetPresentationMode("picture-in-picture");pipOpen=true;updatePipBtnUI();return}}catch(err){try{if(video.webkitSetPresentationMode){video.webkitSetPresentationMode("picture-in-picture");pipOpen=true;updatePipBtnUI();return}}catch(e2){}const w=window.open("","ST_Float_Win","width=360,height=250,menubar=no,toolbar=no,location=no,status=no");if(w){docPipWin=w;w.document.write(`<html><head><title>酒馆实时进度</title><style>body{margin:0;background:#11141c;color:#e2e8f0;font-family:sans-serif;display:flex;flex-direction:column;height:100vh;overflow:hidden}#dp-hdr{background:#1e2433;padding:9px 12px;display:flex;justify-content:space-between;border-bottom:1px solid #334155}#dp-title{font-weight:bold;font-size:13px;color:#38bdf8}#dp-stat{font-size:12px;color:#94a3b8}#dp-body{padding:11px 12px;font-size:13px;line-height:1.55;overflow-y:auto;white-space:pre-wrap;flex:1}</style></head><body><div id="dp-hdr"><span id="dp-title">🟢 酒馆跨屏小窗</span><span id="dp-stat">0.0s | 0 字</span></div><div id="dp-body">生成进度将在此实时显示...</div></body></html>`);w.document.close();pipOpen=true;updatePipBtnUI()}else{alert("当前浏览器限制了画中画，请使用 Chrome / Edge / Safari 浏览器打开")}}}function syncUIState(){const cfg=getCfg();if(fabWrap){fabWrap.style.setProperty("display",cfg.showFab===false?"none":"flex","important");if(cfg.enabled){fabWrap.classList.add("on");fabText.textContent="小窗: 开"}else{fabWrap.classList.remove("on");fabText.textContent="小窗: 关"}}const cb=document.getElementById("st_ml6_enabled");if(cb)cb.checked=cfg.enabled;const cbf=document.getElementById("st_ml6_fab");if(cbf)cbf.checked=cfg.showFab!==false;const sel=document.getElementById("st_ml6_mode");if(sel)sel.value=cfg.mode}function makeDraggable(el,handle,ignoreId){let drag=false,moved=false,ox=0,oy=0,sx=0,sy=0;const start=e=>{if(ignoreId&&e.target.id===ignoreId)return;const pt=e.touches?e.touches[0]:e;drag=true;moved=false;sx=pt.clientX;sy=pt.clientY;const rect=el.getBoundingClientRect();ox=pt.clientX-rect.left;oy=pt.clientY-rect.top};const move=e=>{if(!drag)return;const pt=e.touches?e.touches[0]:e;if(Math.abs(pt.clientX-sx)>6||Math.abs(pt.clientY-sy)>6)moved=true;if(!moved)return;el.style.setProperty("right","auto","important");el.style.setProperty("bottom","auto","important");el.style.setProperty("left",Math.max(0,Math.min(window.innerWidth-el.offsetWidth,pt.clientX-ox))+"px","important");el.style.setProperty("top",Math.max(0,Math.min(window.innerHeight-el.offsetHeight,pt.clientY-oy))+"px","important")};const end=()=>{drag=false};handle.addEventListener("mousedown",start);document.addEventListener("mousemove",move);document.addEventListener("mouseup",end);handle.addEventListener("touchstart",start,{passive:true});document.addEventListener("touchmove",move,{passive:true});document.addEventListener("touchend",end);return()=>moved}function createUI(){if(document.getElementById("st-mini-loader-box"))return;["st-pip-floating-bar","st-ml-fab","st-ml-fab-wrap"].forEach(id=>{const old=document.getElementById(id);if(old)old.remove()});fabWrap=document.createElement("div");fabWrap.id="st-ml-fab-wrap";fabWrap.innerHTML=`<div id="st-ml-fab-toggle" title="开关网页内防闪烁小窗"><span id="st-ml-fab-dot"></span><span id="st-ml-fab-text">小窗: 开</span></div><span id="st-ml-pip-trigger" title="开启切出浏览器也能看的跨屏画中画小窗（不抢音乐）">📺 跨屏窗</span>`;document.body.appendChild(fabWrap);fabText=document.getElementById("st-ml-fab-text");pipBtn=document.getElementById("st-ml-pip-trigger");const isFabMoved=makeDraggable(fabWrap,fabWrap);document.getElementById("st-ml-fab-toggle").addEventListener("click",()=>{if(isFabMoved())return;const cfg=getCfg();cfg.enabled=!cfg.enabled;saveCfg();syncUIState();if(!cfg.enabled)stopGen()});pipBtn.addEventListener("click",e=>{e.stopPropagation();if(isFabMoved())return;toggleCrossAppPip()});box=document.createElement("div");box.id="st-mini-loader-box";box.innerHTML=`<div id="st-mini-loader-header"><div id="st-mini-loader-title"><div class="st-ml-spinner"></div><span id="st-ml-status">正在生成新回复...</span></div><div id="st-mini-loader-btns"><span id="st-ml-box-pip" class="st-ml-btn">📺 弹出跨屏窗</span><span id="st-ml-min" class="st-ml-btn">━</span><span id="st-ml-close" class="st-ml-btn close-btn">✖</span></div></div><div id="st-mini-loader-body">等待模型吐字...</div><div id="st-mini-loader-footer"><span id="st-ml-time">0.0s</span><span id="st-ml-chars">0 字</span></div>`;document.body.appendChild(box);bodyEl=document.getElementById("st-mini-loader-body");timeEl=document.getElementById("st-ml-time");charEl=document.getElementById("st-ml-chars");statusEl=document.getElementById("st-ml-status");document.getElementById("st-ml-box-pip").addEventListener("click",toggleCrossAppPip);document.getElementById("st-ml-min").addEventListener("click",()=>box.classList.toggle("minimized"));document.getElementById("st-ml-close").addEventListener("click",stopGen);makeDraggable(box,document.getElementById("st-mini-loader-header"));syncUIState();initPipEngine()}function restoreMes(){document.querySelectorAll(".st-ml-hidden-mes").forEach(el=>el.classList.remove("st-ml-hidden-mes"));document.querySelectorAll(".st-ml-placeholder").forEach(el=>el.remove())}function snapshotExistingMessages(){initialMesIds.clear();document.querySelectorAll("#chat .mes").forEach(el=>{const id=el.getAttribute("mesid");if(id!==null)initialMesIds.add(id)})}function hideOnlyNewAiMes(cfg){if(cfg.mode!=="float_hide"&&cfg.mode!=="mask_only")return;const list=document.querySelectorAll("#chat .mes");if(!list.length)return;const last=list[list.length-1];if(last.getAttribute("is_user")==="true")return;const mesId=last.getAttribute("mesid");const isNewDom=mesId&&!initialMesIds.has(mesId);if(!isNewDom&&!hasReceivedNewToken)return;if(!last.classList.contains("st-ml-hidden-mes")){last.classList.add("st-ml-hidden-mes");const block=last.querySelector(".mes_block");if(block&&!block.querySelector(".st-ml-placeholder")){const ph=document.createElement("div");ph.className="st-ml-placeholder";ph.innerHTML=`<div class="st-ml-spinner"></div><span>新回复正在小窗加载中（点右上角【📺 跨屏窗】可切出浏览器观看）...</span>`;block.appendChild(ph)}}}function startGen(type){if(type==="quiet")return;const cfg=getCfg();createUI();restoreMes();snapshotExistingMessages();hasReceivedNewToken=false;active=true;lastText="";curSec="0.0";startTime=Date.now();if(video&&video.paused)video.play().catch(()=>{});if(cfg.enabled){box.style.setProperty("display","flex","important");statusEl.textContent="正在生成新回复...";bodyEl.style.display=cfg.mode==="mask_only"?"none":"block";bodyEl.textContent="已发送请求，等待模型响应...";timeEl.textContent="0.0s";charEl.textContent="0 字"}renderCanvasFrame("⏳ 正在生成回复...","已发送请求，等待模型响应...");if(timer)clearInterval(timer);timer=setInterval(()=>{if(!active)return;curSec=((Date.now()-startTime)/1000).toFixed(1);if(cfg.enabled){timeEl.textContent=curSec+"s";hideOnlyNewAiMes(cfg)}document.title="⏳ "+curSec+"s ("+lastText.length+"字) - 酒馆生成中";const showTxt=cfg.mode==="mask_only"?"[防剧透模式] 正在后台高速生成中，请稍候...":(lastText||"等待模型吐字...");renderCanvasFrame("⏳ 正在生成回复...",showTxt)},150)}function onToken(data){if(!active)return;hasReceivedNewToken=true;const cfg=getCfg();if(cfg.enabled)hideOnlyNewAiMes(cfg);let txt="";if(typeof data==="string")txt=data;else if(data&&typeof data.text==="string")txt=data.text;if(txt){lastText=txt;if(cfg.enabled){charEl.textContent=txt.length+" 字";if(cfg.mode!=="mask_only"){bodyEl.textContent=txt.length>600?"..."+txt.slice(-600):txt;bodyEl.scrollTop=bodyEl.scrollHeight}}}}function stopGen(){const wasActive=active;active=false;hasReceivedNewToken=false;if(timer){clearInterval(timer);timer=null}restoreMes();if(wasActive&&lastText.length>0){document.title="✅ 完成 ("+lastText.length+"字) - "+origTitle;renderCanvasFrame("✅ 生成完毕 ("+curSec+"s)","共生成 "+lastText.length+" 字！请切回酒馆查看完整美化卡片。");setTimeout(()=>{if(!active)document.title=origTitle},5000)}else{document.title=origTitle}if(box)box.style.setProperty("display","none","important")}function addSettings(){const html=`<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header"><b>生成内容悬浮小窗 V6 (跨屏+不抢音乐版)</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content"><label class="checkbox_label" style="margin-top:8px;"><input id="st_ml6_enabled" type="checkbox"/><span>启用网页内悬浮小窗</span></label><label class="checkbox_label" style="margin-top:8px;"><input id="st_ml6_fab" type="checkbox"/><span>显示右上角「🟢 小窗: 开 | 📺 跨屏窗」双联胶囊</span></label><div style="margin-top:8px;"><label for="st_ml6_mode">加载显示模式：</label><select id="st_ml6_mode" class="text_pole"><option value="float_hide">悬浮小窗预览 + 隐藏新楼层闪烁 (推荐)</option><option value="mask_only">纯加载计时胶囊 + 隐藏新楼层 (防剧透/防卡顿)</option><option value="float_only">仅显示右下角悬浮小窗 (保留原楼层)</option></select></div></div></div>`;const container=document.getElementById("extensions_settings");if(container){container.insertAdjacentHTML("beforeend",html);syncUIState();document.getElementById("st_ml6_enabled").addEventListener("change",e=>{getCfg().enabled=e.target.checked;saveCfg();syncUIState();if(!e.target.checked)stopGen()});document.getElementById("st_ml6_fab").addEventListener("change",e=>{getCfg().showFab=e.target.checked;saveCfg();syncUIState()});document.getElementById("st_ml6_mode").addEventListener("change",e=>{getCfg().mode=e.target.value;saveCfg()})}}jQuery(()=>{createUI();addSettings();document.addEventListener("pointerdown",()=>{if(video&&video.paused)video.play().catch(()=>{})},{passive:true});const ctx=SillyTavern.getContext();const ev=ctx.eventSource,et=ctx.event_types;if(ev&&et){ev.on(et.GENERATION_STARTED,startGen);ev.on(et.STREAM_TOKEN_RECEIVED,onToken);ev.on(et.GENERATION_STOPPED,stopGen);ev.on(et.GENERATION_ENDED,stopGen);ev.on(et.CHARACTER_MESSAGE_RENDERED,stopGen);if(et.CHAT_CHANGED)ev.on(et.CHAT_CHANGED,stopGen)}})})();
+(function () {
+    "use strict";
+
+    const EXT_ID = "st-mini-loader-v6";
+    const STORAGE_KEY = "st_mini_loader_v6_cfg";
+
+    const defaultCfg = {
+        enabled: true,
+        hideOriginal: true,
+        autoPipOnHide: true,
+        boxWidth: 320,
+        previewChars: 140
+    };
+
+    let cfg = Object.assign({}, defaultCfg);
+    try {
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) cfg = Object.assign({}, defaultCfg, JSON.parse(saved));
+    } catch (e) {}
+
+    function saveCfg() {
+        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg)); } catch (e) {}
+    }
+
+    let isGenerating = false;
+    let genStartTime = 0;
+    let currentText = "";
+    let currentCharCount = 0;
+    let knownMesIds = new Set();
+    let activeTargetNode = null;
+    let pollTimer = null;
+
+    let pipCanvas = null;
+    let pipCtx = null;
+    let pipVideo = null;
+    let pipStream = null;
+    let pipArmed = false;
+    let docPipWin = null;
+    let animFrameId = null;
+
+    const isAndroid = /Android/i.test(navigator.userAgent);
+    const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+    const isMobile = isAndroid || isIOS || /Mobile/i.test(navigator.userAgent);
+
+    function snapshotExistingMessages() {
+        knownMesIds.clear();
+        const nodes = document.querySelectorAll("#chat .mes");
+        nodes.forEach(n => {
+            const id = n.getAttribute("mesid");
+            if (id !== null) knownMesIds.add(id);
+        });
+    }
+
+    function restoreHiddenMessages() {
+        document.querySelectorAll(".st-ml-hidden-target").forEach(el => {
+            el.classList.remove("st-ml-hidden-target");
+        });
+        activeTargetNode = null;
+    }
+
+    function findNewGeneratingMessage() {
+        const nodes = document.querySelectorAll("#chat .mes");
+        if (!nodes.length) return null;
+        const last = nodes[nodes.length - 1];
+        const lastId = last.getAttribute("mesid");
+        const isUser = last.getAttribute("is_user") === "true";
+        if (isUser) return null;
+        if (lastId !== null && !knownMesIds.has(lastId)) {
+            return last;
+        }
+        if (last.classList.contains("last_mes") && last.querySelector(".mes_text")) {
+            return null;
+        }
+        return null;
+    }
+
+    function ensurePipMedia() {
+        if (pipCanvas && pipVideo) return;
+
+        pipCanvas = document.createElement("canvas");
+        pipCanvas.width = 480;
+        pipCanvas.height = 270;
+        pipCtx = pipCanvas.getContext("2d");
+
+        pipVideo = document.createElement("video");
+        pipVideo.id = "st-ml-pip-video";
+        pipVideo.muted = true;
+        pipVideo.defaultMuted = true;
+        pipVideo.volume = 0;
+        pipVideo.playsInline = true;
+        pipVideo.setAttribute("playsinline", "true");
+        pipVideo.setAttribute("webkit-playsinline", "true");
+        pipVideo.setAttribute("muted", "true");
+        pipVideo.disablePictureInPicture = false;
+
+        // 安卓 Chrome 要求 video 必须拥有足够大的真实渲染尺寸且不能 visibility:hidden，否则拒绝画中画
+        pipVideo.style.cssText = "position:fixed;left:-9999px;top:0;width:320px;height:180px;opacity:0.01;pointer-events:none;z-index:-1;";
+
+        document.body.appendChild(pipVideo);
+        drawPipCanvas();
+
+        try {
+            pipStream = pipCanvas.captureStream ? pipCanvas.captureStream(15) : (pipCanvas.mozCaptureStream ? pipCanvas.mozCaptureStream(15) : null);
+            if (pipStream) {
+                pipStream.getAudioTracks().forEach(track => {
+                    pipStream.removeTrack(track);
+                    track.stop();
+                });
+                pipVideo.srcObject = pipStream;
+            }
+        } catch (e) {
+            console.warn("[ST-Mini-Loader] captureStream error:", e);
+        }
+
+        pipVideo.addEventListener("leavepictureinpicture", () => {
+            updatePipButtonState(false);
+        });
+        pipVideo.addEventListener("webkitpresentationmodechanged", () => {
+            const inPip = pipVideo.webkitPresentationMode === "picture-in-picture";
+            updatePipButtonState(inPip);
+        });
+    }
+
+    // 供安卓手指按下瞬间（pointerdown/touchstart）同步预热视频播放状态，防止 click 时丢失用户手势
+    function warmUpVideoSync() {
+        try {
+            ensurePipMedia();
+            drawPipCanvas();
+            if (pipVideo && pipVideo.paused) {
+                const p = pipVideo.play();
+                if (p && p.catch) p.catch(() => {});
+            }
+        } catch (e) {}
+    }
+
+    function drawPipCanvas() {
+        if (!pipCtx || !pipCanvas) return;
+        const w = pipCanvas.width;
+        const h = pipCanvas.height;
+
+        const grad = pipCtx.createLinearGradient(0, 0, w, h);
+        grad.addColorStop(0, "#141726");
+        grad.addColorStop(1, "#1e2238");
+        pipCtx.fillStyle = grad;
+        pipCtx.fillRect(0, 0, w, h);
+
+        pipCtx.strokeStyle = isGenerating ? "#7c5cff" : "#43b581";
+        pipCtx.lineWidth = 4;
+        pipCtx.strokeRect(2, 2, w - 4, h - 4);
+
+        pipCtx.fillStyle = isGenerating ? "#a58bff" : "#43b581";
+        pipCtx.font = "bold 22px sans-serif";
+        const statusTitle = isGenerating ? "● 酒馆正在生成回复..." : "✔ 回复生成完毕 (待命)";
+        pipCtx.fillText(statusTitle, 20, 40);
+
+        const elapsed = isGenerating ? ((Date.now() - genStartTime) / 1000).toFixed(1) : "0.0";
+        pipCtx.fillStyle = "#b9c0d4";
+        pipCtx.font = "18px sans-serif";
+        pipCtx.fillText("字数: " + currentCharCount + " 字   |   耗时: " + elapsed + " 秒", 20, 74);
+
+        pipCtx.strokeStyle = "rgba(255,255,255,0.12)";
+        pipCtx.lineWidth = 1;
+        pipCtx.beginPath();
+        pipCtx.moveTo(20, 90);
+        pipCtx.lineTo(w - 20, 90);
+        pipCtx.stroke();
+
+        const preview = currentText
+            ? currentText.replace(/\s+/g, " ").slice(-110)
+            : (isGenerating ? "正在等待模型吐字..." : "开启此小窗后，切到微信/抖音也能实时看进度");
+
+        pipCtx.fillStyle = "#f0f2f8";
+        pipCtx.font = "20px sans-serif";
+        const maxWidth = w - 40;
+        const lineHeight = 30;
+        let line = "";
+        let y = 128;
+
+        for (let i = 0; i < preview.length; i++) {
+            const testLine = line + preview[i];
+            if (pipCtx.measureText(testLine).width > maxWidth) {
+                pipCtx.fillText(line, 20, y);
+                line = preview[i];
+                y += lineHeight;
+                if (y > h - 22) break;
+            } else {
+                line = testLine;
+            }
+        }
+        if (line && y <= h - 22) {
+            pipCtx.fillText(line, 20, y);
+        }
+    }
+
+    function updatePipButtonState(active) {
+        pipArmed = active;
+        const btn = document.getElementById("st-ml-pip-trigger");
+        if (!btn) return;
+        if (active) {
+            btn.textContent = "📺 跨屏:已开";
+            btn.classList.add("st-ml-pip-on");
+        } else {
+            btn.textContent = "📺 跨屏";
+            btn.classList.remove("st-ml-pip-on");
+        }
+    }
+
+    function showToastMsg(msg, duration) {
+        let toast = document.getElementById("st-ml-android-toast");
+        if (!toast) {
+            toast = document.createElement("div");
+            toast.id = "st-ml-android-toast";
+            toast.style.cssText = "position:fixed;top:56px;right:12px;max-width:300px;background:rgba(20,23,38,0.96);color:#fff;border:1px solid #7c5cff;border-radius:10px;padding:10px 14px;font-size:13px;line-height:1.5;z-index:2147483647;box-shadow:0 8px 24px rgba(0,0,0,0.45);transition:opacity 0.25s;";
+            document.body.appendChild(toast);
+        }
+        toast.innerHTML = msg;
+        toast.style.opacity = "1";
+        toast.style.display = "block";
+        clearTimeout(toast._tid);
+        toast._tid = setTimeout(() => {
+            toast.style.opacity = "0";
+            setTimeout(() => { toast.style.display = "none"; }, 260);
+        }, duration || 4500);
+    }
+
+    async function toggleCrossScreenPip() {
+        ensurePipMedia();
+        drawPipCanvas();
+
+        try {
+            if (docPipWin && !docPipWin.closed) {
+                docPipWin.close();
+                docPipWin = null;
+                updatePipButtonState(false);
+                return;
+            }
+            if (document.pictureInPictureElement) {
+                await document.exitPictureInPicture();
+                updatePipButtonState(false);
+                return;
+            }
+            if (pipVideo && pipVideo.webkitPresentationMode === "picture-in-picture") {
+                pipVideo.webkitSetPresentationMode("inline");
+                updatePipButtonState(false);
+                return;
+            }
+        } catch (e) {}
+
+        // 1. 优先尝试标准 Video 画中画（在用户 click 同步栈内立即触发，解决安卓手势丢失问题）
+        if (pipVideo && typeof pipVideo.requestPictureInPicture === "function" && document.pictureInPictureEnabled !== false) {
+            try {
+                if (pipVideo.paused) {
+                    pipVideo.play().catch(() => {});
+                }
+                await pipVideo.requestPictureInPicture();
+                updatePipButtonState(true);
+                return;
+            } catch (err) {
+                // 如果第一次因为视频还没 ready 失败，立即 await play 再试一次
+                try {
+                    await pipVideo.play();
+                    await pipVideo.requestPictureInPicture();
+                    updatePipButtonState(true);
+                    return;
+                } catch (err2) {
+                    console.warn("[ST-Mini-Loader] Standard PiP rejected:", err2);
+                }
+            }
+        }
+
+        // 2. iOS Safari 专属画中画
+        if (pipVideo && typeof pipVideo.webkitSetPresentationMode === "function") {
+            try {
+                if (pipVideo.paused) await pipVideo.play();
+                pipVideo.webkitSetPresentationMode("picture-in-picture");
+                updatePipButtonState(true);
+                return;
+            } catch (err) {
+                console.warn("[ST-Mini-Loader] iOS PiP failed:", err);
+            }
+        }
+
+        // 3. 桌面端 Chrome/Edge Document Picture-in-Picture
+        if (!isMobile && "documentPictureInPicture" in window) {
+            try {
+                docPipWin = await window.documentPictureInPicture.requestWindow({ width: 340, height: 190 });
+                const style = docPipWin.document.createElement("style");
+                style.textContent = "body{margin:0;background:#141726;color:#fff;font-family:sans-serif;padding:12px;box-sizing:border-box;overflow:hidden;} .t{color:#a58bff;font-weight:bold;font-size:14px;margin-bottom:6px;} .m{color:#b9c0d4;font-size:12px;margin-bottom:8px;} .c{font-size:13px;line-height:1.45;color:#f0f2f8;word-break:break-all;}";
+                docPipWin.document.head.appendChild(style);
+                docPipWin.document.body.innerHTML = "<div class='t' id='dp-t'>● 酒馆跨屏监控中</div><div class='m' id='dp-m'>字数: 0 | 耗时: 0.0s</div><div class='c' id='dp-c'>切到其他窗口也能实时看进度...</div>";
+                docPipWin.addEventListener("pagehide", () => {
+                    docPipWin = null;
+                    updatePipButtonState(false);
+                });
+                updatePipButtonState(true);
+                return;
+            } catch (err) {
+                console.warn("[ST-Mini-Loader] DocPiP failed:", err);
+            }
+        }
+
+        // 4. 安卓端如果被浏览器阉割了 PiP API（如夸克/UC/微信内）或因非 HTTPS 被拒：
+        // 绝不再调用 window.open 新建标签页！而是将页内小窗强制常驻并给出友好提示
+        if (isMobile) {
+            const box = document.getElementById("st-mini-loader-box");
+            if (box) box.classList.add("st-ml-visible");
+            updateBoxUI();
+            showToastMsg("💡 <b>当前安卓浏览器限制了系统级跨应用画中画</b><br>已为您强制展开<b>页内最高层悬浮窗</b>！<br><span style='color:#b9c0d4;font-size:12px;'>注：安卓需使用 Chrome / Edge / 狐猴浏览器（并在手机设置中允许该浏览器“画中画”权限）即可跨应用悬浮。</span>", 5500);
+            return;
+        }
+
+        // 5. 仅在电脑端且不支持任何 PiP 时才使用独立小窗
+        try {
+            docPipWin = window.open("", "ST_Mini_Loader_PiP", "width=340,height=200,menubar=no,toolbar=no,location=no,status=no");
+            if (docPipWin) {
+                docPipWin.document.write("<html><head><title>酒馆进度监控</title><style>body{margin:0;background:#141726;color:#fff;font-family:sans-serif;padding:12px;} .t{color:#a58bff;font-weight:bold;font-size:14px;margin-bottom:6px;} .m{color:#b9c0d4;font-size:12px;margin-bottom:8px;} .c{font-size:13px;line-height:1.45;}</style></head><body><div class='t' id='dp-t'>● 酒馆跨屏监控中</div><div class='m' id='dp-m'>字数: 0</div><div class='c' id='dp-c'>等待生成...</div></body></html>");
+                updatePipButtonState(true);
+            }
+        } catch (e) {}
+    }
+
+    function syncExternalWindows() {
+        drawPipCanvas();
+        if (docPipWin && !docPipWin.closed && docPipWin.document) {
+            const t = docPipWin.document.getElementById("dp-t");
+            const m = docPipWin.document.getElementById("dp-m");
+            const c = docPipWin.document.getElementById("dp-c");
+            const elapsed = isGenerating ? ((Date.now() - genStartTime) / 1000).toFixed(1) : "0.0";
+            if (t) {
+                t.textContent = isGenerating ? "● 酒馆正在生成回复..." : "✔ 回复生成完毕";
+                t.style.color = isGenerating ? "#a58bff" : "#43b581";
+            }
+            if (m) m.textContent = "字数: " + currentCharCount + " 字 | 耗时: " + elapsed + " 秒";
+            if (c) c.textContent = currentText ? currentText.replace(/\s+/g, " ").slice(-120) : (isGenerating ? "正在等待模型吐字..." : "已就绪");
+        }
+    }
+
+    function updateBoxUI() {
+        const box = document.getElementById("st-mini-loader-box");
+        if (!box) return;
+
+        const statusEl = document.getElementById("st-ml-status-text");
+        const metaEl = document.getElementById("st-ml-meta-text");
+        const bodyEl = document.getElementById("st-ml-body-text");
+        const dotEl = document.getElementById("st-ml-dot");
+
+        const elapsed = isGenerating ? ((Date.now() - genStartTime) / 1000).toFixed(1) : "0.0";
+
+        if (statusEl) statusEl.textContent = isGenerating ? "正在流式生成..." : "生成已完成";
+        if (dotEl) dotEl.className = isGenerating ? "st-ml-dot st-ml-dot-active" : "st-ml-dot st-ml-dot-done";
+        if (metaEl) metaEl.textContent = currentCharCount + " 字 · " + elapsed + "s";
+        if (bodyEl) {
+            const snippet = currentText
+                ? currentText.replace(/\s+/g, " ").slice(-cfg.previewChars)
+                : (isGenerating ? "等待模型返回第一个字符..." : "暂无生成任务");
+            bodyEl.textContent = snippet;
+        }
+        syncExternalWindows();
+    }
+
+    function pollStreamingDom() {
+        if (!isGenerating || !cfg.enabled) return;
+
+        if (!activeTargetNode) {
+            const candidate = findNewGeneratingMessage();
+            if (candidate) {
+                activeTargetNode = candidate;
+                if (cfg.hideOriginal) {
+                    activeTargetNode.classList.add("st-ml-hidden-target");
+                }
+            }
+        }
+
+        if (activeTargetNode) {
+            const mesText = activeTargetNode.querySelector(".mes_text");
+            if (mesText) {
+                const raw = (mesText.innerText || mesText.textContent || "").trim();
+                if (raw.length > 0) {
+                    currentText = raw;
+                    currentCharCount = raw.length;
+                }
+            }
+        }
+
+        updateBoxUI();
+    }
+
+    function onGenerationStart() {
+        if (!cfg.enabled) return;
+        isGenerating = true;
+        genStartTime = Date.now();
+        currentText = "";
+        currentCharCount = 0;
+        activeTargetNode = null;
+
+        snapshotExistingMessages();
+
+        const box = document.getElementById("st-mini-loader-box");
+        if (box) box.classList.add("st-ml-visible");
+
+        updateBoxUI();
+
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(pollStreamingDom, 180);
+
+        if (animFrameId) cancelAnimationFrame(animFrameId);
+        const loop = () => {
+            if (isGenerating) {
+                drawPipCanvas();
+                animFrameId = requestAnimationFrame(loop);
+            }
+        };
+        animFrameId = requestAnimationFrame(loop);
+    }
+
+    function onStreamToken(tokenText) {
+        if (!cfg.enabled) return;
+        if (!isGenerating) {
+            onGenerationStart();
+        }
+        if (typeof tokenText === "string" && tokenText.length > 0) {
+            if (tokenText.length >= currentText.length) {
+                currentText = tokenText;
+            } else {
+                currentText += tokenText;
+            }
+            currentCharCount = currentText.length;
+        }
+        pollStreamingDom();
+    }
+
+    function onGenerationEnd() {
+        isGenerating = false;
+        if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+        }
+        if (animFrameId) {
+            cancelAnimationFrame(animFrameId);
+            animFrameId = null;
+        }
+
+        restoreHiddenMessages();
+        updateBoxUI();
+
+        setTimeout(() => {
+            if (!isGenerating) {
+                const box = document.getElementById("st-mini-loader-box");
+                if (box) box.classList.remove("st-ml-visible");
+            }
+        }, 1800);
+    }
+
+    function buildUI() {
+        if (document.getElementById("st-ml-fab-wrap")) return;
+
+        const fabWrap = document.createElement("div");
+        fabWrap.id = "st-ml-fab-wrap";
+        fabWrap.innerHTML = `
+            <button id="st-ml-fab-toggle" type="button" title="开关网页内防闪烁悬浮预览">${cfg.enabled ? "✨ 预览:开" : "🚫 预览:关"}</button>
+            <button id="st-ml-pip-trigger" type="button" title="开启跨应用画中画小窗（切后台看进度，不抢音乐）">📺 跨屏</button>
+        `;
+        document.body.appendChild(fabWrap);
+
+        const toggleBtn = document.getElementById("st-ml-fab-toggle");
+        const pipBtn = document.getElementById("st-ml-pip-trigger");
+
+        toggleBtn.addEventListener("click", () => {
+            cfg.enabled = !cfg.enabled;
+            saveCfg();
+            toggleBtn.textContent = cfg.enabled ? "✨ 预览:开" : "🚫 预览:关";
+            toggleBtn.classList.toggle("st-ml-off", !cfg.enabled);
+            if (!cfg.enabled) {
+                restoreHiddenMessages();
+                const box = document.getElementById("st-mini-loader-box");
+                if (box) box.classList.remove("st-ml-visible");
+            }
+        });
+
+        // 关键修复：在安卓手指刚碰触屏幕（pointerdown/touchstart）瞬间同步预热 video，确保 click 时拥有 100% 原生手势权限
+        pipBtn.addEventListener("pointerdown", warmUpVideoSync, { passive: true });
+        pipBtn.addEventListener("touchstart", warmUpVideoSync, { passive: true });
+        pipBtn.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleCrossScreenPip();
+        });
+
+        const box = document.createElement("div");
+        box.id = "st-mini-loader-box";
+        box.innerHTML = `
+            <div class="st-ml-header" id="st-ml-drag-handle">
+                <div class="st-ml-title-wrap">
+                    <span id="st-ml-dot" class="st-ml-dot st-ml-dot-done"></span>
+                    <span id="st-ml-status-text">准备就绪</span>
+                </div>
+                <div class="st-ml-actions">
+                    <span id="st-ml-meta-text">0 字 · 0.0s</span>
+                    <button id="st-ml-box-close" type="button" title="临时隐藏此小窗">✕</button>
+                </div>
+            </div>
+            <div class="st-ml-body" id="st-ml-body-text">等待生成开始...</div>
+        `;
+        document.body.appendChild(box);
+
+        document.getElementById("st-ml-box-close").addEventListener("click", () => {
+            restoreHiddenMessages();
+            box.classList.remove("st-ml-visible");
+        });
+
+        makeDraggable(box, document.getElementById("st-ml-drag-handle"));
+    }
+
+    function makeDraggable(el, handle) {
+        let startX = 0, startY = 0, initLeft = 0, initTop = 0, dragging = false;
+        handle.addEventListener("pointerdown", (e) => {
+            if (e.target.tagName === "BUTTON") return;
+            dragging = true;
+            const rect = el.getBoundingClientRect();
+            startX = e.clientX;
+            startY = e.clientY;
+            initLeft = rect.left;
+            initTop = rect.top;
+            el.style.right = "auto";
+            el.style.bottom = "auto";
+            el.style.left = initLeft + "px";
+            el.style.top = initTop + "px";
+            handle.setPointerCapture(e.pointerId);
+        });
+        handle.addEventListener("pointermove", (e) => {
+            if (!dragging) return;
+            const dx = e.clientX - startX;
+            const dy = e.clientY - startY;
+            el.style.left = Math.max(6, Math.min(window.innerWidth - el.offsetWidth - 6, initLeft + dx)) + "px";
+            el.style.top = Math.max(6, Math.min(window.innerHeight - el.offsetHeight - 6, initTop + dy)) + "px";
+        });
+        handle.addEventListener("pointerup", () => { dragging = false; });
+    }
+
+    function bindTavernEvents() {
+        const ctx = (window.SillyTavern && typeof window.SillyTavern.getContext === "function")
+            ? window.SillyTavern.getContext()
+            : null;
+
+        const evSource = (ctx && ctx.eventSource) ? ctx.eventSource : window.eventSource;
+        const evTypes = (ctx && ctx.event_types) ? ctx.event_types : window.event_types;
+
+        if (evSource && evTypes) {
+            if (evTypes.GENERATION_STARTED) evSource.on(evTypes.GENERATION_STARTED, onGenerationStart);
+            if (evTypes.STREAM_TOKEN_RECEIVED) evSource.on(evTypes.STREAM_TOKEN_RECEIVED, onStreamToken);
+            if (evTypes.GENERATION_ENDED) evSource.on(evTypes.GENERATION_ENDED, onGenerationEnd);
+            if (evTypes.GENERATION_STOPPED) evSource.on(evTypes.GENERATION_STOPPED, onGenerationEnd);
+            if (evTypes.CHAT_CHANGED) evSource.on(evTypes.CHAT_CHANGED, () => {
+                onGenerationEnd();
+                snapshotExistingMessages();
+            });
+        }
+
+        document.addEventListener("click", (e) => {
+            const target = e.target.closest("#send_but, .mes_regenerate, #option_regenerate");
+            if (target && cfg.enabled && !isGenerating) {
+                snapshotExistingMessages();
+            }
+        }, true);
+    }
+
+    function init() {
+        buildUI();
+        snapshotExistingMessages();
+        bindTavernEvents();
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", init);
+    } else {
+        init();
+    }
+})();
