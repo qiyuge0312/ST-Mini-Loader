@@ -1,15 +1,95 @@
 (function () {
     "use strict";
 
-    var EXT_ID = "st-mini-loader-v7";
+    var EXT_ID = "st-mini-loader-v8";
     var STORAGE_KEY = "st_mini_loader_v7_cfg";
+
+    var THEMES = {
+        night: {
+            name: "🌌 星夜琉璃",
+            cardBg: "rgba(20, 22, 32, 0.93)",
+            headerBg: "rgba(255, 255, 255, 0.07)",
+            pillBg: "rgba(20, 22, 32, 0.88)",
+            border: "rgba(255, 255, 255, 0.18)",
+            text: "#f3f4f6",
+            subText: "#9ca3af",
+            accent: "#10b981",
+            accentSoft: "rgba(16, 185, 129, 0.25)",
+            accentText: "#6ee7b7",
+            finishAccent: "#f59e0b",
+            finishText: "#fcd34d",
+            btnBg: "rgba(255, 255, 255, 0.12)",
+            canvasBg1: "#12141f",
+            canvasBg2: "#1b1f30",
+            canvasCard: "rgba(255, 255, 255, 0.05)"
+        },
+        sakura: {
+            name: "🌸 樱粉奶油",
+            cardBg: "rgba(255, 246, 249, 0.95)",
+            headerBg: "rgba(244, 114, 182, 0.12)",
+            pillBg: "rgba(255, 242, 247, 0.92)",
+            border: "rgba(236, 72, 153, 0.3)",
+            text: "#4a2233",
+            subText: "#9d5b75",
+            accent: "#ec4899",
+            accentSoft: "rgba(236, 72, 153, 0.18)",
+            accentText: "#db2777",
+            finishAccent: "#e11d48",
+            finishText: "#be123c",
+            btnBg: "rgba(236, 72, 153, 0.14)",
+            canvasBg1: "#fff5f8",
+            canvasBg2: "#ffe4ed",
+            canvasCard: "rgba(236, 72, 153, 0.07)"
+        },
+        parchment: {
+            name: "📜 暖茶羊皮卷",
+            cardBg: "rgba(249, 243, 230, 0.95)",
+            headerBg: "rgba(180, 83, 9, 0.09)",
+            pillBg: "rgba(247, 239, 224, 0.92)",
+            border: "rgba(180, 83, 9, 0.28)",
+            text: "#3b2e25",
+            subText: "#856b54",
+            accent: "#d97706",
+            accentSoft: "rgba(217, 119, 6, 0.18)",
+            accentText: "#b45309",
+            finishAccent: "#15803d",
+            finishText: "#166534",
+            btnBg: "rgba(180, 83, 9, 0.13)",
+            canvasBg1: "#f9f3e6",
+            canvasBg2: "#efe3ca",
+            canvasCard: "rgba(180, 83, 9, 0.06)"
+        },
+        ice: {
+            name: "🧊 极简冰透",
+            cardBg: "rgba(22, 34, 48, 0.78)",
+            headerBg: "rgba(56, 189, 248, 0.1)",
+            pillBg: "rgba(22, 34, 48, 0.82)",
+            border: "rgba(125, 211, 252, 0.28)",
+            text: "#f0f9ff",
+            subText: "#94a3b8",
+            accent: "#38bdf8",
+            accentSoft: "rgba(56, 189, 248, 0.24)",
+            accentText: "#7dd3fc",
+            finishAccent: "#34d399",
+            finishText: "#6ee7b7",
+            btnBg: "rgba(125, 211, 252, 0.15)",
+            canvasBg1: "#131f2e",
+            canvasBg2: "#1c2e42",
+            canvasCard: "rgba(56, 189, 248, 0.07)"
+        }
+    };
 
     var defaultSettings = {
         enabled: true,
         pipEnabled: false,
         showPill: true,
         pillCollapsed: false,
+        antiSpoiler: false,
+        theme: "night",
+        fontSize: "medium",
         charLimit: 140,
+        autoHideSec: 5,
+        customTags: "",
         posX: 20,
         posY: 80,
         pillX: -1,
@@ -31,11 +111,20 @@
         } catch (e) {}
     }
 
+    function getTheme() {
+        return THEMES[settings.theme] || THEMES.night;
+    }
+
     var isGenerating = false;
+    var justFinished = false;
     var genStartTime = 0;
+    var finalElapsedSec = 0;
+    var currentSpeed = 0;
     var latestSnippet = "等待酒馆生成内容...";
     var totalCharCount = 0;
+    var activeCharName = "角色";
     var uiTimer = null;
+    var hideCardTimer = null;
     var lastExtractTime = 0;
 
     var pipCanvas = null;
@@ -44,6 +133,48 @@
     var pipStream = null;
     var docPipWindow = null;
     var isPipActive = false;
+
+    function detectCharacterName() {
+        try {
+            if (window.SillyTavern && typeof window.SillyTavern.getContext === "function") {
+                var ctx = window.SillyTavern.getContext();
+                if (ctx && ctx.name2 && String(ctx.name2).trim()) {
+                    return String(ctx.name2).trim();
+                }
+            }
+            var chat = document.getElementById("chat");
+            if (chat) {
+                var names = chat.querySelectorAll(".mes:not([is_user='true']) .ch_name");
+                if (names && names.length > 0) {
+                    var last = names[names.length - 1].textContent;
+                    if (last && last.trim()) {
+                        return last.trim();
+                    }
+                }
+            }
+        } catch (e) {}
+        return "角色";
+    }
+
+    function stripCustomUserTags(str) {
+        if (!settings.customTags || !String(settings.customTags).trim()) {
+            return str;
+        }
+        var rawTags = String(settings.customTags).split(/[,，\s]+/);
+        var out = str;
+        for (var i = 0; i < rawTags.length; i++) {
+            var t = rawTags[i].replace(/[<>/]/g, "").trim();
+            if (!t) { continue; }
+            var safeTag = t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            try {
+                var regClosed = new RegExp("<" + safeTag + "\\b[\\s\\S]*?<\\/" + safeTag + ">", "gi");
+                var regOpen = new RegExp("<" + safeTag + "\\b[\\s\\S]*$", "gi");
+                out = out.replace(regClosed, "");
+                out = out.replace(regOpen, "");
+            } catch (e) {}
+        }
+        return out;
+    }
 
     function cleanStoryText(rawStr) {
         if (!rawStr) { return ""; }
@@ -56,6 +187,7 @@
         s = s.replace(/<thinking[\s\S]*$/gi, "");
         s = s.replace(/<think[\s\S]*?<\/think>/gi, "");
         s = s.replace(/<think[\s\S]*$/gi, "");
+        s = stripCustomUserTags(s);
         s = s.replace(/```[\s\S]*?```/g, "");
         s = s.replace(/```[\s\S]*$/g, "");
         s = s.replace(/<[^>]+>/g, " ");
@@ -75,14 +207,25 @@
             if (line.indexOf("');") !== -1 || line.indexOf("\");") !== -1) { continue; }
             cleanLines.push(line);
         }
-        var result = cleanLines.join(" ").replace(/\s+/g, " ").trim();
-        return result;
+        return cleanLines.join(" ").replace(/\s+/g, " ").trim();
     }
 
     function extractCleanTextReadOnly(mesTextNode) {
         if (!mesTextNode) { return ""; }
-        var raw = mesTextNode.textContent || "";
-        return cleanStoryText(raw);
+        return cleanStoryText(mesTextNode.textContent || "");
+    }
+
+    function getDisplaySnippet() {
+        if (settings.antiSpoiler) {
+            if (isGenerating) {
+                return "🙈 防剧透保护中 · " + activeCharName + " 正在努力码字，写完将第一时间提醒你~";
+            }
+            if (justFinished && totalCharCount > 0) {
+                return "🎉 " + activeCharName + " 已完成全部回复（共 " + totalCharCount + " 字），快回正文揭晓剧情吧！";
+            }
+            return "🙈 防剧透模式已就绪 · 生成期间将自动隐藏正文内容";
+        }
+        return latestSnippet;
     }
 
     function injectStyles() {
@@ -90,22 +233,26 @@
         var style = document.createElement("style");
         style.id = EXT_ID + "-style";
         style.textContent = [
-            "#st-ml-float-card { position: fixed; z-index: 2147483640; width: 300px; background: rgba(20, 22, 30, 0.94); color: #f0f0f0; border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 14px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); overflow: hidden; display: none; user-select: none; touch-action: none; }",
-            "#st-ml-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; background: rgba(255, 255, 255, 0.07); border-bottom: 1px solid rgba(255, 255, 255, 0.1); cursor: move; font-size: 12px; font-weight: 600; }",
-            "#st-ml-status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #10b981; margin-right: 6px; box-shadow: 0 0 8px #10b981; }",
-            "#st-ml-body { padding: 10px 12px; font-size: 13px; line-height: 1.55; color: #e5e7eb; max-height: 96px; overflow: hidden; word-break: break-all; }",
-            "#st-ml-footer { display: flex; align-items: center; justify-content: space-between; padding: 6px 12px 8px; font-size: 11px; color: #9ca3af; border-top: 1px solid rgba(255, 255, 255, 0.06); }",
-            ".st-ml-btn { cursor: pointer; padding: 2px 7px; border-radius: 6px; background: rgba(255, 255, 255, 0.12); color: #fff; border: none; font-size: 11px; }",
-            ".st-ml-btn:hover { background: rgba(255, 255, 255, 0.24); }",
-            "#st-ml-quick-pill { position: fixed; z-index: 2147483639; display: flex; align-items: center; background: rgba(20, 22, 30, 0.88); border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 20px; padding: 3px 5px; box-shadow: 0 4px 12px rgba(0,0,0,0.4); font-size: 11px; color: #fff; user-select: none; touch-action: none; cursor: grab; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }",
+            "@keyframes stMlPulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.28); opacity: 0.65; } }",
+            "@keyframes stMlShimmer { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }",
+            "#st-ml-float-card { position: fixed; z-index: 2147483640; width: 312px; border-radius: 16px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); overflow: hidden; display: none; user-select: none; touch-action: none; transition: border-color 0.25s, background 0.25s; }",
+            "#st-ml-shimmer-bar { height: 3px; width: 100%; background: linear-gradient(90deg, transparent, var(--ml-accent, #10b981), var(--ml-accent-text, #6ee7b7), transparent); background-size: 200% 100%; animation: stMlShimmer 2s linear infinite; display: none; }",
+            "#st-ml-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; cursor: move; font-size: 12px; font-weight: 600; }",
+            "#st-ml-title-wrap { display: flex; align-items: center; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 175px; }",
+            "#st-ml-status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; flex-shrink: 0; }",
+            "#st-ml-status-dot.pulsing { animation: stMlPulse 1.4s ease-in-out infinite; }",
+            "#st-ml-body { padding: 11px 13px; line-height: 1.58; max-height: 112px; overflow: hidden; word-break: break-all; transition: font-size 0.2s; }",
+            "#st-ml-footer { display: flex; align-items: center; justify-content: space-between; padding: 6px 13px 9px; font-size: 11px; }",
+            ".st-ml-btn { cursor: pointer; padding: 2px 7px; border-radius: 7px; border: none; font-size: 11px; font-weight: 500; transition: opacity 0.2s, transform 0.1s; }",
+            ".st-ml-btn:hover { opacity: 0.85; }",
+            ".st-ml-btn:active { transform: scale(0.95); }",
+            "#st-ml-quick-pill { position: fixed; z-index: 2147483639; display: flex; align-items: center; border-radius: 22px; padding: 3px 6px; box-shadow: 0 4px 14px rgba(0,0,0,0.35); font-size: 11px; user-select: none; touch-action: none; cursor: grab; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); transition: opacity 0.2s, background 0.25s; }",
             "#st-ml-quick-pill:active { cursor: grabbing; }",
-            "#st-ml-quick-pill.collapsed { padding: 4px 7px; border-radius: 50%; opacity: 0.65; background: rgba(20, 22, 30, 0.75); }",
+            "#st-ml-quick-pill.collapsed { padding: 5px 8px; border-radius: 50%; opacity: 0.68; }",
             "#st-ml-quick-pill.collapsed:hover { opacity: 1; }",
             ".st-ml-pill-item { cursor: pointer; padding: 3px 7px; border-radius: 14px; transition: background 0.2s; white-space: nowrap; }",
-            ".st-ml-pill-item.active { background: rgba(16, 185, 129, 0.28); color: #6ee7b7; font-weight: 600; }",
-            ".st-ml-pill-min { cursor: pointer; padding: 2px 6px; border-radius: 12px; color: #9ca3af; font-weight: bold; font-size: 12px; line-height: 1; }",
-            ".st-ml-pill-min:hover { color: #fff; background: rgba(255,255,255,0.15); }",
-            ".st-ml-pill-sep { width: 1px; height: 12px; background: rgba(255,255,255,0.2); margin: 0 3px; }",
+            ".st-ml-pill-min { cursor: pointer; padding: 2px 6px; border-radius: 12px; font-weight: bold; font-size: 12px; line-height: 1; }",
+            ".st-ml-pill-sep { width: 1px; height: 12px; margin: 0 3px; opacity: 0.25; }",
             "#st-ml-pip-modal { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2147483645; width: 320px; background: rgba(18, 20, 28, 0.98); border: 1px solid rgba(110, 231, 183, 0.45); border-radius: 16px; padding: 14px; color: #fff; box-shadow: 0 16px 40px rgba(0,0,0,0.75); display: none; text-align: center; font-size: 13px; }",
             "#st-ml-pip-modal h4 { margin: 0 0 8px; font-size: 14px; color: #6ee7b7; }",
             "#st-ml-pip-modal p { margin: 0 0 10px; font-size: 12px; color: #d1d5db; line-height: 1.45; }",
@@ -114,12 +261,77 @@
         document.head.appendChild(style);
     }
 
+    function applyThemeToDOM() {
+        var t = getTheme();
+        var card = document.getElementById("st-ml-float-card");
+        var header = document.getElementById("st-ml-header");
+        var body = document.getElementById("st-ml-body");
+        var footer = document.getElementById("st-ml-footer");
+        var pill = document.getElementById("st-ml-quick-pill");
+
+        var fontMap = { small: "12px", medium: "13.5px", large: "15.5px" };
+        var bodyFontSize = fontMap[settings.fontSize] || "13.5px";
+
+        if (card) {
+            card.style.background = t.cardBg;
+            card.style.color = t.text;
+            card.style.border = "1px solid " + (justFinished ? t.finishAccent : t.border);
+            card.style.setProperty("--ml-accent", t.accent);
+            card.style.setProperty("--ml-accent-text", t.accentText);
+        }
+        if (header) {
+            header.style.background = t.headerBg;
+            header.style.borderBottom = "1px solid " + t.border;
+        }
+        if (body) {
+            body.style.color = t.text;
+            body.style.fontSize = bodyFontSize;
+        }
+        if (footer) {
+            footer.style.color = t.subText;
+            footer.style.borderTop = "1px solid " + t.border;
+        }
+        var btns = card ? card.querySelectorAll(".st-ml-btn") : [];
+        for (var i = 0; i < btns.length; i++) {
+            btns[i].style.background = t.btnBg;
+            btns[i].style.color = t.text;
+        }
+
+        if (pill) {
+            pill.style.background = t.pillBg;
+            pill.style.color = t.text;
+            pill.style.border = "1px solid " + t.border;
+            var seps = pill.querySelectorAll(".st-ml-pill-sep");
+            for (var j = 0; j < seps.length; j++) {
+                seps[j].style.background = t.text;
+            }
+            var minBtn = document.getElementById("st-ml-pill-min");
+            if (minBtn) { minBtn.style.color = t.subText; }
+        }
+
+        if (docPipWindow && !docPipWindow.closed) {
+            docPipWindow.document.body.style.background = t.canvasBg1;
+            docPipWindow.document.body.style.color = t.text;
+        }
+    }
+
+    function drawRoundRect(ctx, x, y, w, h, r) {
+        var radius = Math.min(r, w / 2, h / 2);
+        ctx.beginPath();
+        ctx.moveTo(x + radius, y);
+        ctx.arcTo(x + w, y, x + w, y + h, radius);
+        ctx.arcTo(x + w, y + h, x, y + h, radius);
+        ctx.arcTo(x, y + h, x, y, radius);
+        ctx.arcTo(x, y, x + w, y, radius);
+        ctx.closePath();
+    }
+
     function ensurePipMedia() {
         if (pipCanvas && pipVideo) { return; }
 
         pipCanvas = document.createElement("canvas");
-        pipCanvas.width = 480;
-        pipCanvas.height = 270;
+        pipCanvas.width = 520;
+        pipCanvas.height = 292;
         pipCtx = pipCanvas.getContext("2d");
 
         pipVideo = document.createElement("video");
@@ -178,8 +390,7 @@
         var lines = [];
         for (var i = 0; i < chars.length; i++) {
             var testLine = line + chars[i];
-            var metrics = ctx.measureText(testLine);
-            if (metrics.width > maxWidth && line.length > 0) {
+            if (ctx.measureText(testLine).width > maxWidth && line.length > 0) {
                 lines.push(line);
                 line = chars[i];
             } else {
@@ -199,36 +410,85 @@
         var ctx = pipCtx;
         var w = pipCanvas.width;
         var h = pipCanvas.height;
+        var t = getTheme();
 
-        ctx.fillStyle = "#12141c";
+        var grad = ctx.createLinearGradient(0, 0, w, h);
+        grad.addColorStop(0, t.canvasBg1);
+        grad.addColorStop(1, t.canvasBg2);
+        ctx.fillStyle = grad;
         ctx.fillRect(0, 0, w, h);
 
-        ctx.strokeStyle = isGenerating ? "#10b981" : "#374151";
-        ctx.lineWidth = 4;
-        ctx.strokeRect(2, 2, w - 4, h - 4);
-
-        var elapsed = isGenerating ? Math.floor((Date.now() - genStartTime) / 1000) : 0;
-        ctx.fillStyle = isGenerating ? "#6ee7b7" : "#9ca3af";
-        ctx.font = "bold 20px sans-serif";
-        var statusTitle = isGenerating ? ("● 正在生成 (" + elapsed + "s)") : "○ 待命 / 生成完成";
-        ctx.fillText(statusTitle, 20, 38);
-
-        ctx.fillStyle = "#9ca3af";
-        ctx.font = "17px sans-serif";
-        var countStr = "字数: " + totalCharCount;
-        ctx.fillText(countStr, w - 135, 38);
-
-        ctx.strokeStyle = "rgba(255,255,255,0.12)";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(16, 52);
-        ctx.lineTo(w - 16, 52);
+        var borderCol = isGenerating ? t.accent : (justFinished ? t.finishAccent : t.border);
+        drawRoundRect(ctx, 8, 8, w - 16, h - 16, 18);
+        ctx.fillStyle = t.canvasCard;
+        ctx.fill();
+        ctx.lineWidth = (isGenerating || justFinished) ? 3.5 : 2;
+        ctx.strokeStyle = borderCol;
         ctx.stroke();
 
-        ctx.fillStyle = "#f3f4f6";
-        ctx.font = "21px sans-serif";
-        var displayStr = latestSnippet || "等待酒馆响应...";
-        wrapCanvasText(ctx, displayStr, 20, 88, w - 40, 32, 5);
+        var elapsed = isGenerating ? Math.floor((Date.now() - genStartTime) / 1000) : finalElapsedSec;
+        var shortName = activeCharName.length > 8 ? (activeCharName.slice(0, 8) + "..") : activeCharName;
+
+        var statusTitle = "○ " + shortName + " · 待命中";
+        var titleColor = t.subText;
+        if (isGenerating) {
+            statusTitle = "● " + shortName + " 书写中 (" + elapsed + "s)";
+            titleColor = t.accentText;
+        } else if (justFinished) {
+            statusTitle = "🎉 " + shortName + " 回复已完成！";
+            titleColor = t.finishText;
+        }
+
+        ctx.fillStyle = titleColor;
+        ctx.font = "bold 20px sans-serif";
+        ctx.fillText(statusTitle, 24, 44);
+
+        var metaRight = totalCharCount + " 字";
+        if (isGenerating && currentSpeed > 0) {
+            metaRight = totalCharCount + "字 · " + currentSpeed + "字/s";
+        }
+        ctx.fillStyle = t.subText;
+        ctx.font = "16px sans-serif";
+        var rw = ctx.measureText(metaRight).width;
+        ctx.fillText(metaRight, w - 24 - rw, 43);
+
+        ctx.strokeStyle = t.border;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(22, 58);
+        ctx.lineTo(w - 22, 58);
+        ctx.stroke();
+
+        var sizeConf = {
+            small: { font: "18px sans-serif", lh: 27, lines: 6, startY: 88 },
+            medium: { font: "21px sans-serif", lh: 32, lines: 5, startY: 92 },
+            large: { font: "25px sans-serif", lh: 38, lines: 4, startY: 96 }
+        };
+        var sc = sizeConf[settings.fontSize] || sizeConf.medium;
+
+        if (settings.antiSpoiler) {
+            drawRoundRect(ctx, 26, 78, w - 52, h - 112, 14);
+            ctx.fillStyle = t.accentSoft;
+            ctx.fill();
+
+            ctx.fillStyle = justFinished ? t.finishText : t.accentText;
+            ctx.font = "bold 22px sans-serif";
+            var spTitle = isGenerating
+                ? "🙈 防剧透保护开启中"
+                : (justFinished ? "🎉 剧情已就绪，快回酒馆揭晓！" : "🙈 防剧透模式待命中");
+            ctx.fillText(spTitle, 44, 125);
+
+            ctx.fillStyle = t.text;
+            ctx.font = "18px sans-serif";
+            var spSub = isGenerating
+                ? ("已接收 " + totalCharCount + " 字  |  耗时 " + elapsed + " 秒  |  " + currentSpeed + " 字/秒")
+                : (totalCharCount > 0 ? ("本次共生成 " + totalCharCount + " 字 · 正文内容已隐藏") : "生成期间将隐藏剧透文字，仅提示进度");
+            ctx.fillText(spSub, 44, 162);
+        } else {
+            ctx.fillStyle = t.text;
+            ctx.font = sc.font;
+            wrapCanvasText(ctx, getDisplaySnippet(), 24, sc.startY, w - 48, sc.lh, sc.lines);
+        }
     }
 
     function showAndroidGuideModal() {
@@ -308,17 +568,23 @@
         } catch (err) {}
 
         if (window.documentPictureInPicture && typeof window.documentPictureInPicture.requestWindow === "function") {
-            window.documentPictureInPicture.requestWindow({ width: 340, height: 190 }).then(function (pipWin) {
+            var t = getTheme();
+            window.documentPictureInPicture.requestWindow({ width: 350, height: 195 }).then(function (pipWin) {
                 docPipWindow = pipWin;
                 isPipActive = true;
                 settings.pipEnabled = true;
                 saveSettings();
                 updatePillUI();
-                pipWin.document.body.style.cssText = "margin:0;background:#12141c;color:#fff;font-family:sans-serif;display:flex;flex-direction:column;justify-content:center;padding:12px;";
+                pipWin.document.body.style.cssText = "margin:0;background:" + t.canvasBg1 + ";color:" + t.text + ";font-family:sans-serif;display:flex;flex-direction:column;justify-content:center;padding:14px;";
+                var head = pipWin.document.createElement("div");
+                head.id = "st-doc-pip-head";
+                head.style.cssText = "font-size:12px;font-weight:bold;margin-bottom:8px;opacity:0.85;";
+                head.textContent = "✨ " + activeCharName;
                 var box = pipWin.document.createElement("div");
                 box.id = "st-doc-pip-box";
-                box.style.cssText = "font-size:14px;line-height:1.5;word-break:break-all;";
-                box.textContent = latestSnippet;
+                box.style.cssText = "font-size:14px;line-height:1.55;word-break:break-all;";
+                box.textContent = getDisplaySnippet();
+                pipWin.document.body.appendChild(head);
                 pipWin.document.body.appendChild(box);
                 pipWin.addEventListener("pagehide", function () {
                     docPipWindow = null;
@@ -354,14 +620,18 @@
     }
 
     function updatePillUI() {
+        var t = getTheme();
         var pill = document.getElementById("st-ml-quick-pill");
         var btnToggle = document.getElementById("st-ml-pill-toggle");
         var btnPip = document.getElementById("st-ml-pill-pip");
         var btnMin = document.getElementById("st-ml-pill-min");
         var sep1 = document.getElementById("st-ml-pill-sep1");
         var sep2 = document.getElementById("st-ml-pill-sep2");
+
         var chkEnable = document.getElementById("st-ml-ext-enable");
         var chkShowPill = document.getElementById("st-ml-ext-show-pill");
+        var chkSpoiler = document.getElementById("st-ml-ext-spoiler");
+        var btnCardSpoiler = document.getElementById("st-ml-card-spoiler");
 
         if (pill) {
             pill.style.display = settings.showPill !== false ? "flex" : "none";
@@ -376,21 +646,17 @@
         if (btnToggle) {
             btnToggle.style.display = hideItems ? "none" : "inline-block";
             btnToggle.textContent = settings.enabled ? "✨ 预览:开" : "✨ 预览:关";
-            if (settings.enabled) {
-                btnToggle.classList.add("active");
-            } else {
-                btnToggle.classList.remove("active");
-            }
+            btnToggle.style.background = settings.enabled ? t.accentSoft : "transparent";
+            btnToggle.style.color = settings.enabled ? t.accentText : t.text;
+            btnToggle.style.fontWeight = settings.enabled ? "600" : "400";
         }
         if (sep1) { sep1.style.display = hideItems ? "none" : "inline-block"; }
         if (btnPip) {
             btnPip.style.display = hideItems ? "none" : "inline-block";
             btnPip.textContent = isPipActive ? "📺 跨屏:开" : "📺 跨屏";
-            if (isPipActive) {
-                btnPip.classList.add("active");
-            } else {
-                btnPip.classList.remove("active");
-            }
+            btnPip.style.background = isPipActive ? t.accentSoft : "transparent";
+            btnPip.style.color = isPipActive ? t.accentText : t.text;
+            btnPip.style.fontWeight = isPipActive ? "600" : "400";
         }
         if (sep2) { sep2.style.display = hideItems ? "none" : "inline-block"; }
         if (btnMin) {
@@ -398,47 +664,102 @@
             btnMin.title = hideItems ? "展开快捷胶囊 (可按住拖动)" : "收起为迷你圆点 (可按住拖动)";
         }
 
+        if (btnCardSpoiler) {
+            btnCardSpoiler.textContent = settings.antiSpoiler ? "🙈 防剧透" : "👁️ 显正文";
+            btnCardSpoiler.style.background = settings.antiSpoiler ? t.accentSoft : t.btnBg;
+            btnCardSpoiler.style.color = settings.antiSpoiler ? t.accentText : t.text;
+        }
+
         if (chkEnable) { chkEnable.checked = !!settings.enabled; }
         if (chkShowPill) { chkShowPill.checked = settings.showPill !== false; }
+        if (chkSpoiler) { chkSpoiler.checked = !!settings.antiSpoiler; }
+
+        applyThemeToDOM();
     }
 
     function updateCardUI() {
         var card = document.getElementById("st-ml-float-card");
         if (!card) { return; }
+        var t = getTheme();
 
-        if (!settings.enabled || !isGenerating) {
-            if (!isGenerating && card.dataset.manualShow !== "1") {
-                card.style.display = "none";
-            }
-        } else {
+        if (!settings.enabled) {
+            card.style.display = "none";
+        } else if (isGenerating || card.dataset.manualShow === "1") {
             card.style.display = "block";
         }
 
-        var elapsed = isGenerating ? Math.floor((Date.now() - genStartTime) / 1000) : 0;
+        var elapsed = isGenerating ? Math.floor((Date.now() - genStartTime) / 1000) : finalElapsedSec;
+        if (isGenerating && elapsed > 0) {
+            currentSpeed = Math.round(totalCharCount / elapsed);
+        }
+
         var titleEl = document.getElementById("st-ml-title-text");
         var bodyEl = document.getElementById("st-ml-body");
         var metaEl = document.getElementById("st-ml-meta");
+        var rightMetaEl = document.getElementById("st-ml-meta-right");
         var dotEl = document.getElementById("st-ml-status-dot");
+        var shimmerEl = document.getElementById("st-ml-shimmer-bar");
+
+        var shortName = activeCharName.length > 7 ? (activeCharName.slice(0, 7) + "..") : activeCharName;
+
+        if (shimmerEl) {
+            shimmerEl.style.display = isGenerating ? "block" : "none";
+        }
 
         if (titleEl) {
-            titleEl.textContent = isGenerating ? ("正在生成 (" + elapsed + "s)") : "生成预览待命";
+            if (isGenerating) {
+                titleEl.textContent = shortName + " 书写中 (" + elapsed + "s)";
+                titleEl.style.color = t.accentText;
+            } else if (justFinished) {
+                titleEl.textContent = "🎉 " + shortName + " 回复完成！";
+                titleEl.style.color = t.finishText;
+            } else {
+                titleEl.textContent = shortName + " · 预览待命";
+                titleEl.style.color = t.text;
+            }
         }
+
         if (dotEl) {
-            dotEl.style.background = isGenerating ? "#10b981" : "#6b7280";
-            dotEl.style.boxShadow = isGenerating ? "0 0 8px #10b981" : "none";
+            if (isGenerating) {
+                dotEl.style.background = t.accent;
+                dotEl.style.boxShadow = "0 0 8px " + t.accent;
+                dotEl.classList.add("pulsing");
+            } else if (justFinished) {
+                dotEl.style.background = t.finishAccent;
+                dotEl.style.boxShadow = "0 0 8px " + t.finishAccent;
+                dotEl.classList.remove("pulsing");
+            } else {
+                dotEl.style.background = t.subText;
+                dotEl.style.boxShadow = "none";
+                dotEl.classList.remove("pulsing");
+            }
         }
+
         if (bodyEl) {
-            bodyEl.textContent = latestSnippet;
+            bodyEl.textContent = getDisplaySnippet();
         }
         if (metaEl) {
             metaEl.textContent = "已生成 " + totalCharCount + " 字";
         }
+        if (rightMetaEl) {
+            rightMetaEl.textContent = (isGenerating && currentSpeed > 0)
+                ? ("⚡ " + currentSpeed + " 字/秒")
+                : (settings.antiSpoiler ? "🙈 防剧透开启" : "零音轨 · 纯只读");
+        }
+
+        card.style.borderColor = justFinished ? t.finishAccent : t.border;
 
         drawPipCanvas();
 
         if (docPipWindow && !docPipWindow.closed) {
+            var dHead = docPipWindow.document.getElementById("st-doc-pip-head");
             var dBox = docPipWindow.document.getElementById("st-doc-pip-box");
-            if (dBox) { dBox.textContent = latestSnippet; }
+            if (dHead) {
+                dHead.textContent = isGenerating
+                    ? ("● " + activeCharName + " 书写中 (" + elapsed + "s) · " + totalCharCount + "字")
+                    : (justFinished ? ("🎉 " + activeCharName + " 回复完成！(" + totalCharCount + "字)") : ("✨ " + activeCharName));
+            }
+            if (dBox) { dBox.textContent = getDisplaySnippet(); }
         }
     }
 
@@ -558,26 +879,51 @@
         wrapper.className = "inline-drawer";
         wrapper.innerHTML = [
             '<div class="inline-drawer-toggle inline-drawer-header">',
-            '  <b>✨ 生成内容悬浮小窗 V7.3 (自由拖拽版)</b>',
+            '  <b>✨ 生成内容悬浮小窗 </b>',
             '  <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>',
             '</div>',
-            '<div class="inline-drawer-content" style="padding:10px;font-size:13px;line-height:1.7;">',
+            '<div class="inline-drawer-content" style="padding:10px;font-size:13px;line-height:1.75;">',
             '  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:6px;">',
             '    <input type="checkbox" id="st-ml-ext-enable" />',
             '    <span>启用生成内容悬浮小窗</span>',
             '  </label>',
-            '  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:8px;">',
+            '  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:6px;">',
             '    <input type="checkbox" id="st-ml-ext-show-pill" />',
-            '    <span>显示悬浮快捷胶囊（胶囊可按住任意拖动，点 − 可收起为小圆点）</span>',
+            '    <span>显示悬浮快捷胶囊（按住可任意拖动，点 − 可收起为小圆点）</span>',
             '  </label>',
-            '  <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">',
-            '    <span>小窗预览截取字数：</span>',
-            '    <input type="number" id="st-ml-ext-limit" class="text_pole" style="width:80px;" min="40" max="500" />',
+            '  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:10px;">',
+            '    <input type="checkbox" id="st-ml-ext-spoiler" />',
+            '    <span>🙈 开启<b>防剧透模式</b>（隐藏生成中的小说正文，仅显示字数、字速与完成提醒）</span>',
+            '  </label>',
+            '  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:10px;">',
+            '    <span>🎨 主题皮肤：</span>',
+            '    <select id="st-ml-ext-theme" class="text_pole" style="width:145px;">',
+            '      <option value="night">🌌 星夜琉璃</option>',
+            '      <option value="sakura">🌸 樱粉奶油</option>',
+            '      <option value="parchment">📜 暖茶羊皮卷</option>',
+            '      <option value="ice">🧊 极简冰透</option>',
+            '    </select>',
+            '    <span>🔠 字号：</span>',
+            '    <select id="st-ml-ext-fontsize" class="text_pole" style="width:90px;">',
+            '      <option value="small">小号</option>',
+            '      <option value="medium">标准</option>',
+            '      <option value="large">大号</option>',
+            '    </select>',
+            '  </div>',
+            '  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:10px;">',
+            '    <span>截取字数：</span>',
+            '    <input type="number" id="st-ml-ext-limit" class="text_pole" style="width:75px;" min="40" max="500" />',
+            '    <span>完成后停留(秒)：</span>',
+            '    <input type="number" id="st-ml-ext-autohide" class="text_pole" style="width:65px;" min="0" max="60" title="设为 0 则生成完不自动收起" />',
+            '  </div>',
+            '  <div style="margin-bottom:10px;">',
+            '    <div style="margin-bottom:4px;">🧹 额外隐藏自定义标签（用逗号分隔，如 <code>status, summary</code>）：</div>',
+            '    <input type="text" id="st-ml-ext-tags" class="text_pole" style="width:100%;" placeholder="内置已过滤 script/style/thinking，可在此补充其他标签名" />',
             '  </div>',
             '  <div style="display:flex;flex-wrap:wrap;gap:8px;">',
             '    <div id="st-ml-ext-test-card" class="menu_button" style="padding:5px 10px;cursor:pointer;">👁️ 预览页内小窗</div>',
             '    <div id="st-ml-ext-open-pip" class="menu_button" style="padding:5px 10px;cursor:pointer;">📺 启动跨屏画中画</div>',
-            '    <div id="st-ml-ext-reset-pos" class="menu_button" style="padding:5px 10px;cursor:pointer;">🔄 重置胶囊与小窗位置</div>',
+            '    <div id="st-ml-ext-reset-pos" class="menu_button" style="padding:5px 10px;cursor:pointer;">🔄 重置位置</div>',
             '  </div>',
             '</div>'
         ].join("");
@@ -605,11 +951,44 @@
             });
         }
 
-        var num = document.getElementById("st-ml-ext-limit");
-        if (num) {
-            num.value = settings.charLimit || 140;
-            num.addEventListener("change", function () {
-                var v = parseInt(num.value, 10);
+        var chkSpoiler = document.getElementById("st-ml-ext-spoiler");
+        if (chkSpoiler) {
+            chkSpoiler.checked = !!settings.antiSpoiler;
+            chkSpoiler.addEventListener("change", function () {
+                settings.antiSpoiler = chkSpoiler.checked;
+                saveSettings();
+                updatePillUI();
+                updateCardUI();
+            });
+        }
+
+        var selTheme = document.getElementById("st-ml-ext-theme");
+        if (selTheme) {
+            selTheme.value = settings.theme || "night";
+            selTheme.addEventListener("change", function () {
+                settings.theme = selTheme.value;
+                saveSettings();
+                updatePillUI();
+                updateCardUI();
+            });
+        }
+
+        var selSize = document.getElementById("st-ml-ext-fontsize");
+        if (selSize) {
+            selSize.value = settings.fontSize || "medium";
+            selSize.addEventListener("change", function () {
+                settings.fontSize = selSize.value;
+                saveSettings();
+                applyThemeToDOM();
+                updateCardUI();
+            });
+        }
+
+        var numLimit = document.getElementById("st-ml-ext-limit");
+        if (numLimit) {
+            numLimit.value = settings.charLimit || 140;
+            numLimit.addEventListener("change", function () {
+                var v = parseInt(numLimit.value, 10);
                 if (!isNaN(v) && v >= 40 && v <= 500) {
                     settings.charLimit = v;
                     saveSettings();
@@ -617,9 +996,31 @@
             });
         }
 
+        var numHide = document.getElementById("st-ml-ext-autohide");
+        if (numHide) {
+            numHide.value = typeof settings.autoHideSec === "number" ? settings.autoHideSec : 5;
+            numHide.addEventListener("change", function () {
+                var v = parseInt(numHide.value, 10);
+                if (!isNaN(v) && v >= 0 && v <= 60) {
+                    settings.autoHideSec = v;
+                    saveSettings();
+                }
+            });
+        }
+
+        var inpTags = document.getElementById("st-ml-ext-tags");
+        if (inpTags) {
+            inpTags.value = settings.customTags || "";
+            inpTags.addEventListener("change", function () {
+                settings.customTags = inpTags.value || "";
+                saveSettings();
+            });
+        }
+
         var btnTest = document.getElementById("st-ml-ext-test-card");
         if (btnTest) {
             btnTest.addEventListener("click", function () {
+                activeCharName = detectCharacterName();
                 var card = document.getElementById("st-ml-float-card");
                 if (card) {
                     card.dataset.manualShow = "1";
@@ -635,6 +1036,7 @@
             btnPip.addEventListener("touchstart", warmUpVideoSync, { passive: true });
             btnPip.addEventListener("click", function (e) {
                 e.preventDefault();
+                activeCharName = detectCharacterName();
                 toggleCrossScreenPip();
             });
         }
@@ -659,12 +1061,14 @@
                 var pill = document.getElementById("st-ml-quick-pill");
                 applyPillPosition(pill);
                 updatePillUI();
+                updateCardUI();
             });
         }
     }
 
     function buildUI() {
         injectStyles();
+        activeCharName = detectCharacterName();
 
         if (!document.getElementById("st-ml-float-card")) {
             var card = document.createElement("div");
@@ -673,9 +1077,11 @@
             card.style.top = (settings.posY || 80) + "px";
 
             card.innerHTML = [
+                '<div id="st-ml-shimmer-bar"></div>',
                 '<div id="st-ml-header">',
-                '  <div><span id="st-ml-status-dot"></span><span id="st-ml-title-text">生成预览</span></div>',
-                '  <div style="display:flex;gap:6px;">',
+                '  <div id="st-ml-title-wrap"><span id="st-ml-status-dot"></span><span id="st-ml-title-text">生成预览</span></div>',
+                '  <div style="display:flex;gap:5px;flex-shrink:0;">',
+                '    <button class="st-ml-btn" id="st-ml-card-spoiler" title="切换防剧透模式">👁️ 显正文</button>',
                 '    <button class="st-ml-btn" id="st-ml-card-pip">📺 跨屏</button>',
                 '    <button class="st-ml-btn" id="st-ml-card-close">✕</button>',
                 '  </div>',
@@ -683,7 +1089,7 @@
                 '<div id="st-ml-body">等待酒馆生成内容...</div>',
                 '<div id="st-ml-footer">',
                 '  <span id="st-ml-meta">已生成 0 字</span>',
-                '  <span>零音轨 · 纯只读</span>',
+                '  <span id="st-ml-meta-right">零音轨 · 纯只读</span>',
                 '</div>'
             ].join("");
 
@@ -692,9 +1098,19 @@
             var header = document.getElementById("st-ml-header");
             makeDraggable(card, header);
 
+            var btnSpoiler = document.getElementById("st-ml-card-spoiler");
+            btnSpoiler.addEventListener("click", function (e) {
+                e.stopPropagation();
+                settings.antiSpoiler = !settings.antiSpoiler;
+                saveSettings();
+                updatePillUI();
+                updateCardUI();
+            });
+
             var btnClose = document.getElementById("st-ml-card-close");
             btnClose.addEventListener("click", function () {
                 card.dataset.manualShow = "0";
+                justFinished = false;
                 card.style.display = "none";
             });
 
@@ -732,6 +1148,7 @@
                 updatePillUI();
                 var card = document.getElementById("st-ml-float-card");
                 if (card && settings.enabled) {
+                    activeCharName = detectCharacterName();
                     card.dataset.manualShow = "1";
                     card.style.display = "block";
                 }
@@ -745,6 +1162,7 @@
                 if (pill.dataset.justDragged === "1") { return; }
                 e.preventDefault();
                 e.stopPropagation();
+                activeCharName = detectCharacterName();
                 toggleCrossScreenPip();
             });
 
@@ -762,12 +1180,12 @@
             var modal = document.createElement("div");
             modal.id = "st-ml-pip-modal";
             modal.innerHTML = [
-                '<h4>📺 安卓跨屏画中画启动器</h4>',
+                '<h4>📺 跨屏画中画启动器</h4>',
                 '<p>当前浏览器限制自动弹出跨屏窗。<br/>请点击下方实时画面右下角的 <b>[画中画 / 全屏]</b> 按钮即可悬浮到桌面：</p>',
                 '<div id="st-ml-pip-video-host"></div>',
                 '<div style="display:flex;justify-content:center;gap:10px;">',
-                '  <button class="st-ml-btn" id="st-ml-modal-float" style="padding:6px 12px;background:#10b981;">开启页内悬浮窗</button>',
-                '  <button class="st-ml-btn" id="st-ml-modal-close" style="padding:6px 12px;">关闭提示</button>',
+                '  <button class="st-ml-btn" id="st-ml-modal-float" style="padding:6px 12px;background:#10b981;color:#fff;">开启页内悬浮窗</button>',
+                '  <button class="st-ml-btn" id="st-ml-modal-close" style="padding:6px 12px;background:rgba(255,255,255,0.15);color:#fff;">关闭提示</button>',
                 '</div>'
             ].join("");
             document.body.appendChild(modal);
@@ -790,6 +1208,7 @@
         }
 
         buildExtensionSettingsPanel();
+        applyThemeToDOM();
         updatePillUI();
     }
 
@@ -816,9 +1235,17 @@
     }
 
     function startGenerationState() {
+        if (hideCardTimer) {
+            clearTimeout(hideCardTimer);
+            hideCardTimer = null;
+        }
+        activeCharName = detectCharacterName();
         isGenerating = true;
+        justFinished = false;
         genStartTime = Date.now();
-        latestSnippet = "正在接收酒馆流式响应...";
+        finalElapsedSec = 0;
+        currentSpeed = 0;
+        latestSnippet = "正在接收 " + activeCharName + " 的流式响应...";
         totalCharCount = 0;
         extractLatestGeneratingText();
         updateCardUI();
@@ -826,15 +1253,23 @@
 
     function stopGenerationState() {
         if (!isGenerating) { return; }
+        lastExtractTime = 0;
         extractLatestGeneratingText();
+        finalElapsedSec = Math.max(1, Math.floor((Date.now() - genStartTime) / 1000));
         isGenerating = false;
+        justFinished = true;
         updateCardUI();
-        setTimeout(function () {
-            var card = document.getElementById("st-ml-float-card");
-            if (card && !isGenerating && card.dataset.manualShow !== "1") {
-                card.style.display = "none";
-            }
-        }, 3500);
+
+        var staySec = typeof settings.autoHideSec === "number" ? settings.autoHideSec : 5;
+        if (staySec > 0) {
+            if (hideCardTimer) { clearTimeout(hideCardTimer); }
+            hideCardTimer = setTimeout(function () {
+                var card = document.getElementById("st-ml-float-card");
+                if (card && !isGenerating && card.dataset.manualShow !== "1") {
+                    card.style.display = "none";
+                }
+            }, staySec * 1000);
+        }
     }
 
     function bindTavernEvents() {
@@ -844,6 +1279,13 @@
                 : null;
             if (ctx && ctx.eventSource && ctx.event_types) {
                 var et = ctx.event_types;
+                if (et.CHAT_CHANGED) {
+                    ctx.eventSource.on(et.CHAT_CHANGED, function () {
+                        justFinished = false;
+                        activeCharName = detectCharacterName();
+                        updateCardUI();
+                    });
+                }
                 if (et.GENERATION_STARTED) {
                     ctx.eventSource.on(et.GENERATION_STARTED, startGenerationState);
                 }
