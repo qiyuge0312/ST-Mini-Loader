@@ -85,6 +85,8 @@
         showPill: true,
         pillCollapsed: false,
         antiSpoiler: false,
+        autoResumePip: true,
+        keepAwake: true,
         theme: "night",
         fontSize: "medium",
         charLimit: 140,
@@ -133,6 +135,35 @@
     var pipStream = null;
     var docPipWindow = null;
     var isPipActive = false;
+
+    var lastPipLeaveTime = 0;
+    var pipInterruptedByLock = false;
+    var resumeListenerBound = false;
+    var wakeLockSentinel = null;
+
+    function requestScreenWakeLock() {
+        if (!settings.keepAwake) { return; }
+        if (!isGenerating && !isPipActive) { return; }
+        if (wakeLockSentinel) { return; }
+        try {
+            if (navigator.wakeLock && typeof navigator.wakeLock.request === "function" && document.visibilityState === "visible") {
+                navigator.wakeLock.request("screen").then(function (sentinel) {
+                    wakeLockSentinel = sentinel;
+                    sentinel.addEventListener("release", function () {
+                        wakeLockSentinel = null;
+                    });
+                }).catch(function () {});
+            }
+        } catch (e) {}
+    }
+
+    function releaseScreenWakeLock() {
+        if (isGenerating || isPipActive) { return; }
+        if (wakeLockSentinel) {
+            try { wakeLockSentinel.release().catch(function () {}); } catch (e) {}
+            wakeLockSentinel = null;
+        }
+    }
 
     function detectCharacterName() {
         try {
@@ -235,6 +266,7 @@
         style.textContent = [
             "@keyframes stMlPulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.28); opacity: 0.65; } }",
             "@keyframes stMlShimmer { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }",
+            "@keyframes stMlGlow { 0%, 100% { box-shadow: 0 0 0px rgba(245, 158, 11, 0); } 50% { box-shadow: 0 0 14px rgba(245, 158, 11, 0.75); } }",
             "#st-ml-float-card { position: fixed; z-index: 2147483640; width: 312px; border-radius: 16px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); overflow: hidden; display: none; user-select: none; touch-action: none; transition: border-color 0.25s, background 0.25s; }",
             "#st-ml-shimmer-bar { height: 3px; width: 100%; background: linear-gradient(90deg, transparent, var(--ml-accent, #10b981), var(--ml-accent-text, #6ee7b7), transparent); background-size: 200% 100%; animation: stMlShimmer 2s linear infinite; display: none; }",
             "#st-ml-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; cursor: move; font-size: 12px; font-weight: 600; }",
@@ -247,6 +279,7 @@
             ".st-ml-btn:hover { opacity: 0.85; }",
             ".st-ml-btn:active { transform: scale(0.95); }",
             "#st-ml-quick-pill { position: fixed; z-index: 2147483639; display: flex; align-items: center; border-radius: 22px; padding: 3px 6px; box-shadow: 0 4px 14px rgba(0,0,0,0.35); font-size: 11px; user-select: none; touch-action: none; cursor: grab; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); transition: opacity 0.2s, background 0.25s; }",
+            "#st-ml-quick-pill.resume-wait { animation: stMlGlow 1.6s ease-in-out infinite; }",
             "#st-ml-quick-pill:active { cursor: grabbing; }",
             "#st-ml-quick-pill.collapsed { padding: 5px 8px; border-radius: 50%; opacity: 0.68; }",
             "#st-ml-quick-pill.collapsed:hover { opacity: 1; }",
@@ -300,7 +333,7 @@
         if (pill) {
             pill.style.background = t.pillBg;
             pill.style.color = t.text;
-            pill.style.border = "1px solid " + t.border;
+            pill.style.border = "1px solid " + (pipInterruptedByLock ? t.finishAccent : t.border);
             var seps = pill.querySelectorAll(".st-ml-pill-sep");
             for (var j = 0; j < seps.length; j++) {
                 seps[j].style.background = t.text;
@@ -326,8 +359,65 @@
         ctx.closePath();
     }
 
+    function rebuildStreamIfDead() {
+        if (!pipCanvas || !pipVideo) { return; }
+        var needRebuild = !pipStream;
+        if (pipStream && typeof pipStream.getVideoTracks === "function") {
+            var tracks = pipStream.getVideoTracks();
+            if (!tracks || tracks.length === 0 || tracks[0].readyState === "ended") {
+                needRebuild = true;
+            }
+        }
+        if (needRebuild) {
+            try {
+                if (pipCanvas.captureStream) {
+                    pipStream = pipCanvas.captureStream(15);
+                } else if (pipCanvas.mozCaptureStream) {
+                    pipStream = pipCanvas.mozCaptureStream(15);
+                }
+                if (pipStream) {
+                    pipVideo.srcObject = pipStream;
+                }
+            } catch (e) {}
+        }
+        drawPipCanvas();
+        if (pipVideo.paused) {
+            var p = pipVideo.play();
+            if (p && p.catch) { p.catch(function () {}); }
+        }
+    }
+
+    function onPipEntered() {
+        isPipActive = true;
+        pipInterruptedByLock = false;
+        unbindAutoResumeGesture();
+        settings.pipEnabled = true;
+        saveSettings();
+        requestScreenWakeLock();
+        updatePillUI();
+        hideAndroidGuideModal();
+    }
+
+    function onPipExited() {
+        var wasActive = isPipActive;
+        isPipActive = false;
+        lastPipLeaveTime = Date.now();
+        if (wasActive && document.hidden && settings.autoResumePip !== false) {
+            pipInterruptedByLock = true;
+            bindAutoResumeGesture();
+        } else {
+            settings.pipEnabled = false;
+            saveSettings();
+        }
+        releaseScreenWakeLock();
+        updatePillUI();
+    }
+
     function ensurePipMedia() {
-        if (pipCanvas && pipVideo) { return; }
+        if (pipCanvas && pipVideo) {
+            rebuildStreamIfDead();
+            return;
+        }
 
         pipCanvas = document.createElement("canvas");
         pipCanvas.width = 520;
@@ -346,32 +436,17 @@
         pipVideo.style.cssText = "position:fixed;right:0;bottom:0;width:240px;height:135px;opacity:0.005;pointer-events:none;z-index:-1;";
 
         document.body.appendChild(pipVideo);
-        drawPipCanvas();
+        rebuildStreamIfDead();
 
-        try {
-            if (pipCanvas.captureStream) {
-                pipStream = pipCanvas.captureStream(15);
-            } else if (pipCanvas.mozCaptureStream) {
-                pipStream = pipCanvas.mozCaptureStream(15);
+        pipVideo.addEventListener("enterpictureinpicture", onPipEntered);
+        pipVideo.addEventListener("leavepictureinpicture", onPipExited);
+        pipVideo.addEventListener("webkitpresentationmodechanged", function () {
+            if (!pipVideo) { return; }
+            if (pipVideo.webkitPresentationMode === "picture-in-picture") {
+                onPipEntered();
+            } else {
+                onPipExited();
             }
-            if (pipStream) {
-                pipVideo.srcObject = pipStream;
-            }
-        } catch (e) {}
-
-        pipVideo.addEventListener("enterpictureinpicture", function () {
-            isPipActive = true;
-            settings.pipEnabled = true;
-            saveSettings();
-            updatePillUI();
-            hideAndroidGuideModal();
-        });
-
-        pipVideo.addEventListener("leavepictureinpicture", function () {
-            isPipActive = false;
-            settings.pipEnabled = false;
-            saveSettings();
-            updatePillUI();
         });
     }
 
@@ -382,6 +457,82 @@
             var p = pipVideo.play();
             if (p && p.catch) { p.catch(function () {}); }
         }
+    }
+
+    function openPipSilentAttempt() {
+        if (isPipActive || document.pictureInPictureElement) { return; }
+        ensurePipMedia();
+        drawPipCanvas();
+        try {
+            if (pipVideo && pipVideo.paused) {
+                var p = pipVideo.play();
+                if (p && p.catch) { p.catch(function () {}); }
+            }
+            if (pipVideo && typeof pipVideo.requestPictureInPicture === "function") {
+                pipVideo.requestPictureInPicture().then(function () {
+                    onPipEntered();
+                }).catch(function () {});
+                return;
+            }
+            if (pipVideo && typeof pipVideo.webkitSetPresentationMode === "function") {
+                pipVideo.webkitSetPresentationMode("picture-in-picture");
+                onPipEntered();
+            }
+        } catch (e) {}
+    }
+
+    function onUserFirstTouchAfterUnlock(e) {
+        if (!pipInterruptedByLock) {
+            unbindAutoResumeGesture();
+            return;
+        }
+        var target = e && e.target ? e.target : null;
+        var id = target && target.id ? target.id : "";
+        pipInterruptedByLock = false;
+        unbindAutoResumeGesture();
+        updatePillUI();
+
+        if (id === "st-ml-pill-pip" || id === "st-ml-card-pip" || id === "st-ml-ext-open-pip" || id === "st-ml-pill-min") {
+            return;
+        }
+        openPipSilentAttempt();
+    }
+
+    function bindAutoResumeGesture() {
+        if (resumeListenerBound) { return; }
+        resumeListenerBound = true;
+        document.addEventListener("touchend", onUserFirstTouchAfterUnlock, true);
+        document.addEventListener("click", onUserFirstTouchAfterUnlock, true);
+    }
+
+    function unbindAutoResumeGesture() {
+        if (!resumeListenerBound) { return; }
+        resumeListenerBound = false;
+        document.removeEventListener("touchend", onUserFirstTouchAfterUnlock, true);
+        document.removeEventListener("click", onUserFirstTouchAfterUnlock, true);
+    }
+
+    function bindVisibilityAndLockWatcher() {
+        document.addEventListener("visibilitychange", function () {
+            if (document.hidden) {
+                var justLeft = (Date.now() - lastPipLeaveTime) < 1600;
+                if ((isPipActive || justLeft) && settings.autoResumePip !== false) {
+                    pipInterruptedByLock = true;
+                }
+            } else {
+                rebuildStreamIfDead();
+                if (isGenerating || isPipActive) {
+                    requestScreenWakeLock();
+                }
+                if (pipInterruptedByLock && settings.autoResumePip !== false) {
+                    if (settings.pillCollapsed) {
+                        settings.pillCollapsed = false;
+                    }
+                    bindAutoResumeGesture();
+                    updatePillUI();
+                }
+            }
+        });
     }
 
     function wrapCanvasText(ctx, text, x, y, maxWidth, lineHeight, maxLines) {
@@ -515,6 +666,8 @@
     }
 
     function toggleCrossScreenPip() {
+        pipInterruptedByLock = false;
+        unbindAutoResumeGesture();
         ensurePipMedia();
         drawPipCanvas();
 
@@ -523,6 +676,17 @@
             isPipActive = false;
             settings.pipEnabled = false;
             saveSettings();
+            releaseScreenWakeLock();
+            updatePillUI();
+            return;
+        }
+
+        if (pipVideo && pipVideo.webkitPresentationMode === "picture-in-picture" && typeof pipVideo.webkitSetPresentationMode === "function") {
+            pipVideo.webkitSetPresentationMode("inline");
+            isPipActive = false;
+            settings.pipEnabled = false;
+            saveSettings();
+            releaseScreenWakeLock();
             updatePillUI();
             return;
         }
@@ -533,6 +697,7 @@
             isPipActive = false;
             settings.pipEnabled = false;
             saveSettings();
+            releaseScreenWakeLock();
             updatePillUI();
             return;
         }
@@ -547,10 +712,7 @@
 
             if (typeof pipVideo.requestPictureInPicture === "function") {
                 pipVideo.requestPictureInPicture().then(function () {
-                    isPipActive = true;
-                    settings.pipEnabled = true;
-                    saveSettings();
-                    updatePillUI();
+                    onPipEntered();
                 }).catch(function () {
                     showAndroidGuideModal();
                 });
@@ -559,10 +721,7 @@
 
             if (typeof pipVideo.webkitSetPresentationMode === "function") {
                 pipVideo.webkitSetPresentationMode("picture-in-picture");
-                isPipActive = true;
-                settings.pipEnabled = true;
-                saveSettings();
-                updatePillUI();
+                onPipEntered();
                 return;
             }
         } catch (err) {}
@@ -571,10 +730,7 @@
             var t = getTheme();
             window.documentPictureInPicture.requestWindow({ width: 350, height: 195 }).then(function (pipWin) {
                 docPipWindow = pipWin;
-                isPipActive = true;
-                settings.pipEnabled = true;
-                saveSettings();
-                updatePillUI();
+                onPipEntered();
                 pipWin.document.body.style.cssText = "margin:0;background:" + t.canvasBg1 + ";color:" + t.text + ";font-family:sans-serif;display:flex;flex-direction:column;justify-content:center;padding:14px;";
                 var head = pipWin.document.createElement("div");
                 head.id = "st-doc-pip-head";
@@ -588,10 +744,7 @@
                 pipWin.document.body.appendChild(box);
                 pipWin.addEventListener("pagehide", function () {
                     docPipWindow = null;
-                    isPipActive = false;
-                    settings.pipEnabled = false;
-                    saveSettings();
-                    updatePillUI();
+                    onPipExited();
                 });
             }).catch(function () {
                 showAndroidGuideModal();
@@ -631,6 +784,8 @@
         var chkEnable = document.getElementById("st-ml-ext-enable");
         var chkShowPill = document.getElementById("st-ml-ext-show-pill");
         var chkSpoiler = document.getElementById("st-ml-ext-spoiler");
+        var chkResume = document.getElementById("st-ml-ext-resume");
+        var chkAwake = document.getElementById("st-ml-ext-awake");
         var btnCardSpoiler = document.getElementById("st-ml-card-spoiler");
 
         if (pill) {
@@ -639,6 +794,11 @@
                 pill.classList.add("collapsed");
             } else {
                 pill.classList.remove("collapsed");
+            }
+            if (pipInterruptedByLock) {
+                pill.classList.add("resume-wait");
+            } else {
+                pill.classList.remove("resume-wait");
             }
         }
 
@@ -653,10 +813,17 @@
         if (sep1) { sep1.style.display = hideItems ? "none" : "inline-block"; }
         if (btnPip) {
             btnPip.style.display = hideItems ? "none" : "inline-block";
-            btnPip.textContent = isPipActive ? "📺 跨屏:开" : "📺 跨屏";
-            btnPip.style.background = isPipActive ? t.accentSoft : "transparent";
-            btnPip.style.color = isPipActive ? t.accentText : t.text;
-            btnPip.style.fontWeight = isPipActive ? "600" : "400";
+            if (pipInterruptedByLock) {
+                btnPip.textContent = "📲 轻触恢复跨屏";
+                btnPip.style.background = "rgba(245, 158, 11, 0.25)";
+                btnPip.style.color = t.finishText;
+                btnPip.style.fontWeight = "600";
+            } else {
+                btnPip.textContent = isPipActive ? "📺 跨屏:开" : "📺 跨屏";
+                btnPip.style.background = isPipActive ? t.accentSoft : "transparent";
+                btnPip.style.color = isPipActive ? t.accentText : t.text;
+                btnPip.style.fontWeight = isPipActive ? "600" : "400";
+            }
         }
         if (sep2) { sep2.style.display = hideItems ? "none" : "inline-block"; }
         if (btnMin) {
@@ -673,6 +840,8 @@
         if (chkEnable) { chkEnable.checked = !!settings.enabled; }
         if (chkShowPill) { chkShowPill.checked = settings.showPill !== false; }
         if (chkSpoiler) { chkSpoiler.checked = !!settings.antiSpoiler; }
+        if (chkResume) { chkResume.checked = settings.autoResumePip !== false; }
+        if (chkAwake) { chkAwake.checked = settings.keepAwake !== false; }
 
         applyThemeToDOM();
     }
@@ -891,9 +1060,17 @@
             '    <input type="checkbox" id="st-ml-ext-show-pill" />',
             '    <span>显示悬浮快捷胶囊（按住可任意拖动，点 − 可收起为小圆点）</span>',
             '  </label>',
-            '  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:10px;">',
+            '  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:6px;">',
             '    <input type="checkbox" id="st-ml-ext-spoiler" />',
             '    <span>🙈 开启<b>防剧透模式</b>（隐藏生成中的小说正文，仅显示字数、字速与完成提醒）</span>',
+            '  </label>',
+            '  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:6px;">',
+            '    <input type="checkbox" id="st-ml-ext-resume" />',
+            '    <span>📲 <b>锁屏解锁后轻触自动恢复画中画</b>（锁屏中断后，回到页面随便点一下立刻弹回跨屏）</span>',
+            '  </label>',
+            '  <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:10px;">',
+            '    <input type="checkbox" id="st-ml-ext-awake" />',
+            '    <span>💡 生成/跨屏期间防手机自动息屏（需浏览器支持常亮 API）</span>',
             '  </label>',
             '  <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:10px;">',
             '    <span>🎨 主题皮肤：</span>',
@@ -959,6 +1136,35 @@
                 saveSettings();
                 updatePillUI();
                 updateCardUI();
+            });
+        }
+
+        var chkResume = document.getElementById("st-ml-ext-resume");
+        if (chkResume) {
+            chkResume.checked = settings.autoResumePip !== false;
+            chkResume.addEventListener("change", function () {
+                settings.autoResumePip = chkResume.checked;
+                if (!settings.autoResumePip) {
+                    pipInterruptedByLock = false;
+                    unbindAutoResumeGesture();
+                }
+                saveSettings();
+                updatePillUI();
+            });
+        }
+
+        var chkAwake = document.getElementById("st-ml-ext-awake");
+        if (chkAwake) {
+            chkAwake.checked = settings.keepAwake !== false;
+            chkAwake.addEventListener("change", function () {
+                settings.keepAwake = chkAwake.checked;
+                saveSettings();
+                if (settings.keepAwake) {
+                    requestScreenWakeLock();
+                } else if (wakeLockSentinel) {
+                    try { wakeLockSentinel.release().catch(function () {}); } catch (e) {}
+                    wakeLockSentinel = null;
+                }
             });
         }
 
@@ -1247,6 +1453,7 @@
         currentSpeed = 0;
         latestSnippet = "正在接收 " + activeCharName + " 的流式响应...";
         totalCharCount = 0;
+        requestScreenWakeLock();
         extractLatestGeneratingText();
         updateCardUI();
     }
@@ -1258,6 +1465,7 @@
         finalElapsedSec = Math.max(1, Math.floor((Date.now() - genStartTime) / 1000));
         isGenerating = false;
         justFinished = true;
+        releaseScreenWakeLock();
         updateCardUI();
 
         var staySec = typeof settings.autoHideSec === "number" ? settings.autoHideSec : 5;
@@ -1336,6 +1544,7 @@
     function init() {
         setTimeout(function () {
             buildUI();
+            bindVisibilityAndLockWatcher();
             bindTavernEvents();
         }, 2500);
     }
