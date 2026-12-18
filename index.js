@@ -3,6 +3,7 @@
 
     var EXT_ID = "st-mini-loader-v8";
     var STORAGE_KEY = "st_mini_loader_v7_cfg";
+    var HIDDEN_VIDEO_CSS = "position:fixed;right:2px;bottom:2px;width:96px;height:54px;opacity:0.015;pointer-events:none;z-index:99;";
 
     var THEMES = {
         night: {
@@ -117,6 +118,13 @@
         return THEMES[settings.theme] || THEMES.night;
     }
 
+    function isIOSDevice() {
+        var ua = navigator.userAgent || "";
+        var iOS = /iPad|iPhone|iPod/.test(ua);
+        var iPadOS = (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+        return iOS || iPadOS;
+    }
+
     var isGenerating = false;
     var justFinished = false;
     var genStartTime = 0;
@@ -135,6 +143,10 @@
     var pipStream = null;
     var docPipWindow = null;
     var isPipActive = false;
+    var frameTick = 0;
+    var pumpTimer = null;
+    var waitReadyTimer = null;
+    var isModalOpen = false;
 
     var lastPipLeaveTime = 0;
     var pipInterruptedByLock = false;
@@ -286,9 +298,9 @@
             ".st-ml-pill-item { cursor: pointer; padding: 3px 7px; border-radius: 14px; transition: background 0.2s; white-space: nowrap; }",
             ".st-ml-pill-min { cursor: pointer; padding: 2px 6px; border-radius: 12px; font-weight: bold; font-size: 12px; line-height: 1; }",
             ".st-ml-pill-sep { width: 1px; height: 12px; margin: 0 3px; opacity: 0.25; }",
-            "#st-ml-pip-modal { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2147483645; width: 320px; background: rgba(18, 20, 28, 0.98); border: 1px solid rgba(110, 231, 183, 0.45); border-radius: 16px; padding: 14px; color: #fff; box-shadow: 0 16px 40px rgba(0,0,0,0.75); display: none; text-align: center; font-size: 13px; }",
+            "#st-ml-pip-modal { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2147483645; width: 330px; max-width: 92vw; background: rgba(18, 20, 28, 0.98); border: 1px solid rgba(110, 231, 183, 0.45); border-radius: 16px; padding: 15px; color: #fff; box-shadow: 0 16px 40px rgba(0,0,0,0.78); display: none; text-align: center; font-size: 13px; }",
             "#st-ml-pip-modal h4 { margin: 0 0 8px; font-size: 14px; color: #6ee7b7; }",
-            "#st-ml-pip-modal p { margin: 0 0 10px; font-size: 12px; color: #d1d5db; line-height: 1.45; }",
+            "#st-ml-pip-modal p { margin: 0 0 10px; font-size: 12px; color: #d1d5db; line-height: 1.5; text-align: left; }",
             "#st-ml-pip-video-host { width: 100%; border-radius: 10px; overflow: hidden; background: #000; margin-bottom: 10px; border: 1px solid rgba(255,255,255,0.15); }"
         ].join("\n");
         document.head.appendChild(style);
@@ -359,6 +371,28 @@
         ctx.closePath();
     }
 
+    function pumpCanvasFrames(times, gap) {
+        if (pumpTimer) {
+            clearInterval(pumpTimer);
+            pumpTimer = null;
+        }
+        var count = 0;
+        var maxCount = times || 10;
+        drawPipCanvas();
+        pumpTimer = setInterval(function () {
+            count++;
+            drawPipCanvas();
+            if (pipVideo && pipVideo.paused) {
+                var p = pipVideo.play();
+                if (p && p.catch) { p.catch(function () {}); }
+            }
+            if (count >= maxCount) {
+                clearInterval(pumpTimer);
+                pumpTimer = null;
+            }
+        }, gap || 40);
+    }
+
     function rebuildStreamIfDead() {
         if (!pipCanvas || !pipVideo) { return; }
         var needRebuild = !pipStream;
@@ -368,6 +402,7 @@
                 needRebuild = true;
             }
         }
+        drawPipCanvas();
         if (needRebuild) {
             try {
                 if (pipCanvas.captureStream) {
@@ -380,7 +415,7 @@
                 }
             } catch (e) {}
         }
-        drawPipCanvas();
+        pumpCanvasFrames(8, 45);
         if (pipVideo.paused) {
             var p = pipVideo.play();
             if (p && p.catch) { p.catch(function () {}); }
@@ -388,6 +423,10 @@
     }
 
     function onPipEntered() {
+        if (waitReadyTimer) {
+            clearInterval(waitReadyTimer);
+            waitReadyTimer = null;
+        }
         isPipActive = true;
         pipInterruptedByLock = false;
         unbindAutoResumeGesture();
@@ -395,7 +434,7 @@
         saveSettings();
         requestScreenWakeLock();
         updatePillUI();
-        hideAndroidGuideModal();
+        hideGuideModal();
     }
 
     function onPipExited() {
@@ -427,13 +466,17 @@
         pipVideo = document.createElement("video");
         pipVideo.id = "st-ml-pip-video";
         pipVideo.muted = true;
+        pipVideo.defaultMuted = true;
+        pipVideo.volume = 0;
         pipVideo.autoplay = true;
         pipVideo.playsInline = true;
-        pipVideo.controls = true;
+        pipVideo.controls = false;
+        pipVideo.disablePictureInPicture = false;
         pipVideo.setAttribute("muted", "");
+        pipVideo.setAttribute("autoplay", "");
         pipVideo.setAttribute("playsinline", "");
         pipVideo.setAttribute("webkit-playsinline", "");
-        pipVideo.style.cssText = "position:fixed;right:0;bottom:0;width:240px;height:135px;opacity:0.005;pointer-events:none;z-index:-1;";
+        pipVideo.style.cssText = HIDDEN_VIDEO_CSS;
 
         document.body.appendChild(pipVideo);
         rebuildStreamIfDead();
@@ -444,7 +487,7 @@
             if (!pipVideo) { return; }
             if (pipVideo.webkitPresentationMode === "picture-in-picture") {
                 onPipEntered();
-            } else {
+            } else if (pipVideo.webkitPresentationMode === "inline") {
                 onPipExited();
             }
         });
@@ -457,28 +500,57 @@
             var p = pipVideo.play();
             if (p && p.catch) { p.catch(function () {}); }
         }
+        pumpCanvasFrames(8, 40);
+    }
+
+    function bindFirstTouchPrewarm() {
+        var done = false;
+        function onFirst() {
+            if (done) { return; }
+            done = true;
+            document.removeEventListener("touchstart", onFirst, true);
+            document.removeEventListener("mousedown", onFirst, true);
+            warmUpVideoSync();
+        }
+        document.addEventListener("touchstart", onFirst, true);
+        document.addEventListener("mousedown", onFirst, true);
+    }
+
+    function tryWebkitPipSync() {
+        if (!pipVideo) { return false; }
+        try {
+            if (typeof pipVideo.webkitSupportsPresentationMode === "function" &&
+                pipVideo.webkitSupportsPresentationMode("picture-in-picture") &&
+                typeof pipVideo.webkitSetPresentationMode === "function") {
+                pipVideo.webkitSetPresentationMode("picture-in-picture");
+                return true;
+            }
+        } catch (e) {}
+        return false;
     }
 
     function openPipSilentAttempt() {
         if (isPipActive || document.pictureInPictureElement) { return; }
         ensurePipMedia();
         drawPipCanvas();
+        if (pipVideo && pipVideo.paused) {
+            var p = pipVideo.play();
+            if (p && p.catch) { p.catch(function () {}); }
+        }
+        if (isIOSDevice() && tryWebkitPipSync()) {
+            return;
+        }
         try {
-            if (pipVideo && pipVideo.paused) {
-                var p = pipVideo.play();
-                if (p && p.catch) { p.catch(function () {}); }
-            }
             if (pipVideo && typeof pipVideo.requestPictureInPicture === "function") {
                 pipVideo.requestPictureInPicture().then(function () {
                     onPipEntered();
-                }).catch(function () {});
+                }).catch(function () {
+                    tryWebkitPipSync();
+                });
                 return;
             }
-            if (pipVideo && typeof pipVideo.webkitSetPresentationMode === "function") {
-                pipVideo.webkitSetPresentationMode("picture-in-picture");
-                onPipEntered();
-            }
         } catch (e) {}
+        tryWebkitPipSync();
     }
 
     function onUserFirstTouchAfterUnlock(e) {
@@ -640,92 +712,114 @@
             ctx.font = sc.font;
             wrapCanvasText(ctx, getDisplaySnippet(), 24, sc.startY, w - 48, sc.lh, sc.lines);
         }
+
+        frameTick = (frameTick + 1) % 2;
+        ctx.fillStyle = frameTick === 0 ? "rgba(255,255,255,0.012)" : "rgba(0,0,0,0.012)";
+        ctx.fillRect(0, 0, 2, 2);
+
+        if (pipStream && typeof pipStream.getVideoTracks === "function") {
+            var tracks = pipStream.getVideoTracks();
+            if (tracks && tracks[0] && typeof tracks[0].requestFrame === "function") {
+                try { tracks[0].requestFrame(); } catch (e) {}
+            }
+        }
     }
 
-    function showAndroidGuideModal() {
+    function showGuideModal() {
         var modal = document.getElementById("st-ml-pip-modal");
         if (!modal) { return; }
+        isModalOpen = true;
+        var titleEl = document.getElementById("st-ml-modal-title");
+        var descEl = document.getElementById("st-ml-modal-desc");
+        var ios = isIOSDevice();
+
+        if (titleEl) {
+            titleEl.textContent = ios ? "📺 iOS 跨屏画中画启动与诊断" : "📺 跨屏画中画手动启动器";
+        }
+        if (descEl) {
+            if (ios) {
+                descEl.innerHTML = [
+                    "1. 请先点下方 <b>[🔄 重试自动拉起]</b> 或画面上的 <b>[画中画]</b> 图标。<br/>",
+                    "2. 若仍无反应，请排查苹果 3 项限制：<br/>",
+                    "&nbsp;&nbsp;• 请用 <b>Safari / Chrome</b> 打开（微信/QQ内置不支持）<br/>",
+                    "&nbsp;&nbsp;• 若开了 iPhone <b>低电量模式(黄电池)</b> 请先关闭<br/>",
+                    "&nbsp;&nbsp;• 检查 <b>设置 → 通用 → 画中画</b> 是否已开启"
+                ].join("");
+            } else {
+                descEl.innerHTML = "当前浏览器限制自动弹出跨屏窗。<br/>请点下方 <b>[🔄 重试自动拉起]</b>，或点击实时画面右下角的 <b>[画中画 / 全屏]</b> 按钮即可悬浮到桌面：";
+            }
+        }
+
         var host = document.getElementById("st-ml-pip-video-host");
         if (host && pipVideo) {
-            pipVideo.style.cssText = "width:100%;height:160px;opacity:1;pointer-events:auto;display:block;background:#000;";
+            pipVideo.style.cssText = "width:100%;height:155px;opacity:1;pointer-events:auto;display:block;background:#000;";
             pipVideo.controls = true;
             host.appendChild(pipVideo);
+            pumpCanvasFrames(20, 60);
             var p = pipVideo.play();
             if (p && p.catch) { p.catch(function () {}); }
         }
         modal.style.display = "block";
     }
 
-    function hideAndroidGuideModal() {
+    function hideGuideModal() {
+        isModalOpen = false;
         var modal = document.getElementById("st-ml-pip-modal");
         if (modal) { modal.style.display = "none"; }
         if (pipVideo && pipVideo.parentNode && pipVideo.parentNode.id === "st-ml-pip-video-host") {
-            pipVideo.style.cssText = "position:fixed;right:0;bottom:0;width:240px;height:135px;opacity:0.005;pointer-events:none;z-index:-1;";
+            pipVideo.controls = false;
+            pipVideo.style.cssText = HIDDEN_VIDEO_CSS;
             document.body.appendChild(pipVideo);
         }
     }
 
-    function toggleCrossScreenPip() {
-        pipInterruptedByLock = false;
-        unbindAutoResumeGesture();
-        ensurePipMedia();
-        drawPipCanvas();
-
-        if (document.pictureInPictureElement) {
-            document.exitPictureInPicture().catch(function () {});
-            isPipActive = false;
-            settings.pipEnabled = false;
-            saveSettings();
-            releaseScreenWakeLock();
-            updatePillUI();
+    function executeNativePipRequest() {
+        if (!pipVideo) {
+            showGuideModal();
             return;
         }
-
-        if (pipVideo && pipVideo.webkitPresentationMode === "picture-in-picture" && typeof pipVideo.webkitSetPresentationMode === "function") {
-            pipVideo.webkitSetPresentationMode("inline");
-            isPipActive = false;
-            settings.pipEnabled = false;
-            saveSettings();
-            releaseScreenWakeLock();
-            updatePillUI();
-            return;
+        if (pipVideo.paused) {
+            var p = pipVideo.play();
+            if (p && p.catch) { p.catch(function () {}); }
         }
 
-        if (docPipWindow && !docPipWindow.closed) {
-            docPipWindow.close();
-            docPipWindow = null;
-            isPipActive = false;
-            settings.pipEnabled = false;
-            saveSettings();
-            releaseScreenWakeLock();
-            updatePillUI();
-            return;
-        }
-
-        try {
-            if (pipVideo.paused) {
-                var playPromise = pipVideo.play();
-                if (playPromise && playPromise.catch) {
-                    playPromise.catch(function () {});
-                }
+        if (isIOSDevice()) {
+            if (tryWebkitPipSync()) {
+                return;
             }
-
             if (typeof pipVideo.requestPictureInPicture === "function") {
                 pipVideo.requestPictureInPicture().then(function () {
                     onPipEntered();
                 }).catch(function () {
-                    showAndroidGuideModal();
+                    if (!tryWebkitPipSync()) {
+                        showGuideModal();
+                    }
                 });
                 return;
             }
+            showGuideModal();
+            return;
+        }
 
-            if (typeof pipVideo.webkitSetPresentationMode === "function") {
-                pipVideo.webkitSetPresentationMode("picture-in-picture");
+        if (typeof pipVideo.requestPictureInPicture === "function") {
+            pipVideo.requestPictureInPicture().then(function () {
                 onPipEntered();
-                return;
-            }
-        } catch (err) {}
+            }).catch(function () {
+                if (!tryWebkitPipSync()) {
+                    tryDocumentPipOrModal();
+                }
+            });
+            return;
+        }
 
+        if (tryWebkitPipSync()) {
+            return;
+        }
+
+        tryDocumentPipOrModal();
+    }
+
+    function tryDocumentPipOrModal() {
         if (window.documentPictureInPicture && typeof window.documentPictureInPicture.requestWindow === "function") {
             var t = getTheme();
             window.documentPictureInPicture.requestWindow({ width: 350, height: 195 }).then(function (pipWin) {
@@ -747,12 +841,80 @@
                     onPipExited();
                 });
             }).catch(function () {
-                showAndroidGuideModal();
+                showGuideModal();
             });
             return;
         }
+        showGuideModal();
+    }
 
-        showAndroidGuideModal();
+    function toggleCrossScreenPip() {
+        pipInterruptedByLock = false;
+        unbindAutoResumeGesture();
+        ensurePipMedia();
+        pumpCanvasFrames(12, 35);
+
+        if (document.pictureInPictureElement) {
+            document.exitPictureInPicture().catch(function () {});
+            isPipActive = false;
+            settings.pipEnabled = false;
+            saveSettings();
+            releaseScreenWakeLock();
+            updatePillUI();
+            return;
+        }
+
+        if (pipVideo && pipVideo.webkitPresentationMode === "picture-in-picture" && typeof pipVideo.webkitSetPresentationMode === "function") {
+            try { pipVideo.webkitSetPresentationMode("inline"); } catch (e) {}
+            isPipActive = false;
+            settings.pipEnabled = false;
+            saveSettings();
+            releaseScreenWakeLock();
+            updatePillUI();
+            return;
+        }
+
+        if (docPipWindow && !docPipWindow.closed) {
+            docPipWindow.close();
+            docPipWindow = null;
+            isPipActive = false;
+            settings.pipEnabled = false;
+            saveSettings();
+            releaseScreenWakeLock();
+            updatePillUI();
+            return;
+        }
+
+        if (pipVideo && pipVideo.paused) {
+            var playPromise = pipVideo.play();
+            if (playPromise && playPromise.catch) {
+                playPromise.catch(function () {});
+            }
+        }
+
+        if (pipVideo && pipVideo.readyState >= 2) {
+            executeNativePipRequest();
+            return;
+        }
+
+        if (waitReadyTimer) {
+            clearInterval(waitReadyTimer);
+            waitReadyTimer = null;
+        }
+        var waited = 0;
+        waitReadyTimer = setInterval(function () {
+            waited += 35;
+            drawPipCanvas();
+            if (pipVideo && pipVideo.readyState >= 2) {
+                clearInterval(waitReadyTimer);
+                waitReadyTimer = null;
+                executeNativePipRequest();
+            } else if (waited >= 385) {
+                clearInterval(waitReadyTimer);
+                waitReadyTimer = null;
+                executeNativePipRequest();
+            }
+        }, 35);
     }
 
     function applyPillPosition(pill) {
@@ -1048,7 +1210,7 @@
         wrapper.className = "inline-drawer";
         wrapper.innerHTML = [
             '<div class="inline-drawer-toggle inline-drawer-header">',
-            '  <b>✨ 生成内容悬浮小窗 </b>',
+            '  <b>✨ 月光的生成内容悬浮小窗插件 </b>',
             '  <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>',
             '</div>',
             '<div class="inline-drawer-content" style="padding:10px;font-size:13px;line-height:1.75;">',
@@ -1386,21 +1548,27 @@
             var modal = document.createElement("div");
             modal.id = "st-ml-pip-modal";
             modal.innerHTML = [
-                '<h4>📺 跨屏画中画启动器</h4>',
-                '<p>当前浏览器限制自动弹出跨屏窗。<br/>请点击下方实时画面右下角的 <b>[画中画 / 全屏]</b> 按钮即可悬浮到桌面：</p>',
+                '<h4 id="st-ml-modal-title">📺 跨屏画中画启动器</h4>',
+                '<p id="st-ml-modal-desc"></p>',
                 '<div id="st-ml-pip-video-host"></div>',
-                '<div style="display:flex;justify-content:center;gap:10px;">',
-                '  <button class="st-ml-btn" id="st-ml-modal-float" style="padding:6px 12px;background:#10b981;color:#fff;">开启页内悬浮窗</button>',
-                '  <button class="st-ml-btn" id="st-ml-modal-close" style="padding:6px 12px;background:rgba(255,255,255,0.15);color:#fff;">关闭提示</button>',
+                '<div style="display:flex;flex-wrap:wrap;justify-content:center;gap:8px;">',
+                '  <button class="st-ml-btn" id="st-ml-modal-retry" style="padding:6px 11px;background:#3b82f6;color:#fff;">🔄 重试自动拉起</button>',
+                '  <button class="st-ml-btn" id="st-ml-modal-float" style="padding:6px 11px;background:#10b981;color:#fff;">开启页内悬浮窗</button>',
+                '  <button class="st-ml-btn" id="st-ml-modal-close" style="padding:6px 11px;background:rgba(255,255,255,0.16);color:#fff;">关闭</button>',
                 '</div>'
             ].join("");
             document.body.appendChild(modal);
 
+            document.getElementById("st-ml-modal-retry").addEventListener("click", function (e) {
+                e.preventDefault();
+                drawPipCanvas();
+                executeNativePipRequest();
+            });
             document.getElementById("st-ml-modal-close").addEventListener("click", function () {
-                hideAndroidGuideModal();
+                hideGuideModal();
             });
             document.getElementById("st-ml-modal-float").addEventListener("click", function () {
-                hideAndroidGuideModal();
+                hideGuideModal();
                 settings.enabled = true;
                 saveSettings();
                 updatePillUI();
@@ -1416,6 +1584,8 @@
         buildExtensionSettingsPanel();
         applyThemeToDOM();
         updatePillUI();
+        ensurePipMedia();
+        bindFirstTouchPrewarm();
     }
 
     function extractLatestGeneratingText() {
@@ -1535,7 +1705,7 @@
             if (isGenerating) {
                 extractLatestGeneratingText();
                 updateCardUI();
-            } else if (isPipActive) {
+            } else if (isPipActive || isModalOpen) {
                 drawPipCanvas();
             }
         }, 600);
