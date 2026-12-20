@@ -62,9 +62,9 @@
         },
         ice: {
             name: "🧊 极简冰透",
-            cardBg: "rgba(22, 34, 48, 0.78)",
+            cardBg: "rgba(22, 34, 48, 0.80)",
             headerBg: "rgba(56, 189, 248, 0.1)",
-            pillBg: "rgba(22, 34, 48, 0.82)",
+            pillBg: "rgba(22, 34, 48, 0.84)",
             border: "rgba(125, 211, 252, 0.28)",
             text: "#f0f9ff",
             subText: "#94a3b8",
@@ -135,7 +135,11 @@
     var activeCharName = "角色";
     var uiTimer = null;
     var hideCardTimer = null;
+    var renderTimer = null;
+    var lastRenderTime = 0;
     var lastExtractTime = 0;
+    var lastRawLen = -1;
+    var lastRawTail = "";
 
     var pipCanvas = null;
     var pipCtx = null;
@@ -187,12 +191,17 @@
             }
             var chat = document.getElementById("chat");
             if (chat) {
-                var names = chat.querySelectorAll(".mes:not([is_user='true']) .ch_name");
-                if (names && names.length > 0) {
-                    var last = names[names.length - 1].textContent;
-                    if (last && last.trim()) {
-                        return last.trim();
+                var node = chat.lastElementChild;
+                var steps = 0;
+                while (node && steps < 10) {
+                    if (node.classList && node.classList.contains("mes") && node.getAttribute("is_user") !== "true") {
+                        var nm = node.querySelector(".ch_name");
+                        if (nm && nm.textContent && nm.textContent.trim()) {
+                            return nm.textContent.trim();
+                        }
                     }
+                    node = node.previousElementSibling;
+                    steps++;
                 }
             }
         } catch (e) {}
@@ -222,40 +231,60 @@
     function cleanStoryText(rawStr) {
         if (!rawStr) { return ""; }
         var s = String(rawStr);
-        s = s.replace(/<script[\s\S]*?<\/script>/gi, "");
-        s = s.replace(/<script[\s\S]*$/gi, "");
-        s = s.replace(/<style[\s\S]*?<\/style>/gi, "");
-        s = s.replace(/<style[\s\S]*$/gi, "");
-        s = s.replace(/<thinking[\s\S]*?<\/thinking>/gi, "");
-        s = s.replace(/<thinking[\s\S]*$/gi, "");
-        s = s.replace(/<think[\s\S]*?<\/think>/gi, "");
-        s = s.replace(/<think[\s\S]*$/gi, "");
-        s = stripCustomUserTags(s);
-        s = s.replace(/```[\s\S]*?```/g, "");
-        s = s.replace(/```[\s\S]*$/g, "");
-        s = s.replace(/<[^>]+>/g, " ");
+
+        if (s.indexOf("<") !== -1) {
+            if (/<script/i.test(s)) {
+                s = s.replace(/<script[\s\S]*?<\/script>/gi, "");
+                s = s.replace(/<script[\s\S]*$/gi, "");
+            }
+            if (/<style/i.test(s)) {
+                s = s.replace(/<style[\s\S]*?<\/style>/gi, "");
+                s = s.replace(/<style[\s\S]*$/gi, "");
+            }
+            if (/<thinking/i.test(s)) {
+                s = s.replace(/<thinking[\s\S]*?<\/thinking>/gi, "");
+                s = s.replace(/<thinking[\s\S]*$/gi, "");
+            }
+            if (/<think/i.test(s)) {
+                s = s.replace(/<think[\s\S]*?<\/think>/gi, "");
+                s = s.replace(/<think[\s\S]*$/gi, "");
+            }
+            s = stripCustomUserTags(s);
+            if (s.indexOf("<") !== -1) {
+                s = s.replace(/<[^>]+>/g, " ");
+            }
+        } else {
+            s = stripCustomUserTags(s);
+        }
+
+        if (s.indexOf("\x60\x60\x60") !== -1) {
+            s = s.replace(/\x60{3}[\s\S]*?\x60{3}/g, "");
+            s = s.replace(/\x60{3}[\s\S]*$/g, "");
+        }
+
+        if (s.indexOf("\n") === -1 && s.indexOf("\r") === -1) {
+            return s.replace(/\s+/g, " ").trim();
+        }
 
         var lines = s.split(/\r?\n/);
         var cleanLines = [];
         for (var i = 0; i < lines.length; i++) {
             var line = lines[i].trim();
             if (!line) { continue; }
-            if (line.indexOf("document.getElementById") !== -1) { continue; }
-            if (line.indexOf("document.querySelector") !== -1) { continue; }
-            if (line.indexOf(".innerText") !== -1 || line.indexOf(".innerHTML") !== -1) { continue; }
-            if (line.indexOf("parsed.") !== -1 || line.indexOf("window.") !== -1) { continue; }
-            if (line.indexOf("const ") === 0 || line.indexOf("let ") === 0 || line.indexOf("var ") === 0) { continue; }
-            if (line.indexOf("function(") !== -1 || line.indexOf("function ") !== -1) { continue; }
+            var hasCodeHint = line.indexOf(".") !== -1 || line.indexOf("(") !== -1 || line.indexOf(";") !== -1 || line.indexOf("=") !== -1;
+            if (hasCodeHint) {
+                if (line.indexOf("document.getElementById") !== -1) { continue; }
+                if (line.indexOf("document.querySelector") !== -1) { continue; }
+                if (line.indexOf(".innerText") !== -1 || line.indexOf(".innerHTML") !== -1) { continue; }
+                if (line.indexOf("parsed.") !== -1 || line.indexOf("window.") !== -1) { continue; }
+                if (line.indexOf("const ") === 0 || line.indexOf("let ") === 0 || line.indexOf("var ") === 0) { continue; }
+                if (line.indexOf("function(") !== -1 || line.indexOf("function ") !== -1) { continue; }
+                if (line.indexOf("');") !== -1 || line.indexOf("\");") !== -1) { continue; }
+            }
             if (/^[{}()[\];,.\s]+$/.test(line)) { continue; }
-            if (line.indexOf("');") !== -1 || line.indexOf("\");") !== -1) { continue; }
             cleanLines.push(line);
         }
         return cleanLines.join(" ").replace(/\s+/g, " ").trim();
-    }
-
-    function extractCleanTextReadOnly(mesTextNode) {
-        if (!mesTextNode) { return ""; }
-        return cleanStoryText(mesTextNode.textContent || "");
     }
 
     function getDisplaySnippet() {
@@ -276,26 +305,26 @@
         var style = document.createElement("style");
         style.id = EXT_ID + "-style";
         style.textContent = [
-            "@keyframes stMlPulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.28); opacity: 0.65; } }",
+            "@keyframes stMlPulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.24); opacity: 0.65; } }",
             "@keyframes stMlShimmer { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }",
-            "@keyframes stMlGlow { 0%, 100% { box-shadow: 0 0 0px rgba(245, 158, 11, 0); } 50% { box-shadow: 0 0 14px rgba(245, 158, 11, 0.75); } }",
-            "#st-ml-float-card { position: fixed; z-index: 2147483640; width: 312px; border-radius: 16px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); overflow: hidden; display: none; user-select: none; touch-action: none; transition: border-color 0.25s, background 0.25s; }",
+            "@keyframes stMlGlow { 0%, 100% { box-shadow: 0 0 0px rgba(245, 158, 11, 0); } 50% { box-shadow: 0 0 12px rgba(245, 158, 11, 0.72); } }",
+            "#st-ml-float-card { position: fixed; z-index: 2147483640; width: 312px; border-radius: 16px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); overflow: hidden; display: none; user-select: none; touch-action: none; }",
             "#st-ml-shimmer-bar { height: 3px; width: 100%; background: linear-gradient(90deg, transparent, var(--ml-accent, #10b981), var(--ml-accent-text, #6ee7b7), transparent); background-size: 200% 100%; animation: stMlShimmer 2s linear infinite; display: none; }",
             "#st-ml-header { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; cursor: move; font-size: 12px; font-weight: 600; }",
             "#st-ml-title-wrap { display: flex; align-items: center; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 175px; }",
             "#st-ml-status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; flex-shrink: 0; }",
-            "#st-ml-status-dot.pulsing { animation: stMlPulse 1.4s ease-in-out infinite; }",
-            "#st-ml-body { padding: 11px 13px; line-height: 1.58; max-height: 112px; overflow: hidden; word-break: break-all; transition: font-size 0.2s; }",
+            "#st-ml-status-dot.pulsing { animation: stMlPulse 1.5s ease-in-out infinite; }",
+            "#st-ml-body { padding: 11px 13px; line-height: 1.58; max-height: 112px; overflow: hidden; word-break: break-all; }",
             "#st-ml-footer { display: flex; align-items: center; justify-content: space-between; padding: 6px 13px 9px; font-size: 11px; }",
-            ".st-ml-btn { cursor: pointer; padding: 2px 7px; border-radius: 7px; border: none; font-size: 11px; font-weight: 500; transition: opacity 0.2s, transform 0.1s; }",
+            ".st-ml-btn { cursor: pointer; padding: 2px 7px; border-radius: 7px; border: none; font-size: 11px; font-weight: 500; }",
             ".st-ml-btn:hover { opacity: 0.85; }",
             ".st-ml-btn:active { transform: scale(0.95); }",
-            "#st-ml-quick-pill { position: fixed; z-index: 2147483639; display: flex; align-items: center; border-radius: 22px; padding: 3px 6px; box-shadow: 0 4px 14px rgba(0,0,0,0.35); font-size: 11px; user-select: none; touch-action: none; cursor: grab; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); transition: opacity 0.2s, background 0.25s; }",
+            "#st-ml-quick-pill { position: fixed; z-index: 2147483639; display: flex; align-items: center; border-radius: 22px; padding: 3px 6px; box-shadow: 0 4px 12px rgba(0,0,0,0.32); font-size: 11px; user-select: none; touch-action: none; cursor: grab; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }",
             "#st-ml-quick-pill.resume-wait { animation: stMlGlow 1.6s ease-in-out infinite; }",
             "#st-ml-quick-pill:active { cursor: grabbing; }",
             "#st-ml-quick-pill.collapsed { padding: 5px 8px; border-radius: 50%; opacity: 0.68; }",
             "#st-ml-quick-pill.collapsed:hover { opacity: 1; }",
-            ".st-ml-pill-item { cursor: pointer; padding: 3px 7px; border-radius: 14px; transition: background 0.2s; white-space: nowrap; }",
+            ".st-ml-pill-item { cursor: pointer; padding: 3px 7px; border-radius: 14px; white-space: nowrap; }",
             ".st-ml-pill-min { cursor: pointer; padding: 2px 6px; border-radius: 12px; font-weight: bold; font-size: 12px; line-height: 1; }",
             ".st-ml-pill-sep { width: 1px; height: 12px; margin: 0 3px; opacity: 0.25; }",
             "#st-ml-pip-modal { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2147483645; width: 330px; max-width: 92vw; background: rgba(18, 20, 28, 0.98); border: 1px solid rgba(110, 231, 183, 0.45); border-radius: 16px; padding: 15px; color: #fff; box-shadow: 0 16px 40px rgba(0,0,0,0.78); display: none; text-align: center; font-size: 13px; }",
@@ -371,13 +400,36 @@
         ctx.closePath();
     }
 
+    function stopPipStream() {
+        if (pumpTimer) {
+            clearInterval(pumpTimer);
+            pumpTimer = null;
+        }
+        if (waitReadyTimer) {
+            clearInterval(waitReadyTimer);
+            waitReadyTimer = null;
+        }
+        if (pipStream && typeof pipStream.getTracks === "function") {
+            var tracks = pipStream.getTracks();
+            for (var i = 0; i < tracks.length; i++) {
+                try { tracks[i].stop(); } catch (e) {}
+            }
+        }
+        pipStream = null;
+        if (pipVideo) {
+            try { pipVideo.pause(); } catch (e) {}
+            try { pipVideo.srcObject = null; } catch (e) {}
+            pipVideo.style.cssText = "display:none;";
+        }
+    }
+
     function pumpCanvasFrames(times, gap) {
         if (pumpTimer) {
             clearInterval(pumpTimer);
             pumpTimer = null;
         }
         var count = 0;
-        var maxCount = times || 10;
+        var maxCount = times || 6;
         drawPipCanvas();
         pumpTimer = setInterval(function () {
             count++;
@@ -390,11 +442,14 @@
                 clearInterval(pumpTimer);
                 pumpTimer = null;
             }
-        }, gap || 40);
+        }, gap || 45);
     }
 
     function rebuildStreamIfDead() {
         if (!pipCanvas || !pipVideo) { return; }
+        if (!isModalOpen) {
+            pipVideo.style.cssText = HIDDEN_VIDEO_CSS;
+        }
         var needRebuild = !pipStream;
         if (pipStream && typeof pipStream.getVideoTracks === "function") {
             var tracks = pipStream.getVideoTracks();
@@ -404,18 +459,23 @@
         }
         drawPipCanvas();
         if (needRebuild) {
+            if (pipStream && typeof pipStream.getTracks === "function") {
+                var oldTracks = pipStream.getTracks();
+                for (var i = 0; i < oldTracks.length; i++) {
+                    try { oldTracks[i].stop(); } catch (e) {}
+                }
+            }
             try {
                 if (pipCanvas.captureStream) {
-                    pipStream = pipCanvas.captureStream(15);
+                    pipStream = pipCanvas.captureStream(10);
                 } else if (pipCanvas.mozCaptureStream) {
-                    pipStream = pipCanvas.mozCaptureStream(15);
+                    pipStream = pipCanvas.mozCaptureStream(10);
                 }
                 if (pipStream) {
                     pipVideo.srcObject = pipStream;
                 }
             } catch (e) {}
         }
-        pumpCanvasFrames(8, 45);
         if (pipVideo.paused) {
             var p = pipVideo.play();
             if (p && p.catch) { p.catch(function () {}); }
@@ -427,6 +487,10 @@
             clearInterval(waitReadyTimer);
             waitReadyTimer = null;
         }
+        if (pumpTimer) {
+            clearInterval(pumpTimer);
+            pumpTimer = null;
+        }
         isPipActive = true;
         pipInterruptedByLock = false;
         unbindAutoResumeGesture();
@@ -435,6 +499,7 @@
         requestScreenWakeLock();
         updatePillUI();
         hideGuideModal();
+        drawPipCanvas();
     }
 
     function onPipExited() {
@@ -447,6 +512,9 @@
         } else {
             settings.pipEnabled = false;
             saveSettings();
+        }
+        if (!isModalOpen) {
+            stopPipStream();
         }
         releaseScreenWakeLock();
         updatePillUI();
@@ -500,20 +568,7 @@
             var p = pipVideo.play();
             if (p && p.catch) { p.catch(function () {}); }
         }
-        pumpCanvasFrames(8, 40);
-    }
-
-    function bindFirstTouchPrewarm() {
-        var done = false;
-        function onFirst() {
-            if (done) { return; }
-            done = true;
-            document.removeEventListener("touchstart", onFirst, true);
-            document.removeEventListener("mousedown", onFirst, true);
-            warmUpVideoSync();
-        }
-        document.addEventListener("touchstart", onFirst, true);
-        document.addEventListener("mousedown", onFirst, true);
+        pumpCanvasFrames(6, 40);
     }
 
     function tryWebkitPipSync() {
@@ -592,7 +647,9 @@
                     pipInterruptedByLock = true;
                 }
             } else {
-                rebuildStreamIfDead();
+                if (isPipActive || isModalOpen) {
+                    rebuildStreamIfDead();
+                }
                 if (isGenerating || isPipActive) {
                     requestScreenWakeLock();
                 }
@@ -729,6 +786,7 @@
         var modal = document.getElementById("st-ml-pip-modal");
         if (!modal) { return; }
         isModalOpen = true;
+        ensurePipMedia();
         var titleEl = document.getElementById("st-ml-modal-title");
         var descEl = document.getElementById("st-ml-modal-desc");
         var ios = isIOSDevice();
@@ -755,7 +813,7 @@
             pipVideo.style.cssText = "width:100%;height:155px;opacity:1;pointer-events:auto;display:block;background:#000;";
             pipVideo.controls = true;
             host.appendChild(pipVideo);
-            pumpCanvasFrames(20, 60);
+            pumpCanvasFrames(12, 60);
             var p = pipVideo.play();
             if (p && p.catch) { p.catch(function () {}); }
         }
@@ -768,8 +826,13 @@
         if (modal) { modal.style.display = "none"; }
         if (pipVideo && pipVideo.parentNode && pipVideo.parentNode.id === "st-ml-pip-video-host") {
             pipVideo.controls = false;
-            pipVideo.style.cssText = HIDDEN_VIDEO_CSS;
             document.body.appendChild(pipVideo);
+            if (isPipActive) {
+                pipVideo.style.cssText = HIDDEN_VIDEO_CSS;
+            }
+        }
+        if (!isPipActive) {
+            stopPipStream();
         }
     }
 
@@ -851,14 +914,13 @@
     function toggleCrossScreenPip() {
         pipInterruptedByLock = false;
         unbindAutoResumeGesture();
-        ensurePipMedia();
-        pumpCanvasFrames(12, 35);
 
         if (document.pictureInPictureElement) {
             document.exitPictureInPicture().catch(function () {});
             isPipActive = false;
             settings.pipEnabled = false;
             saveSettings();
+            stopPipStream();
             releaseScreenWakeLock();
             updatePillUI();
             return;
@@ -869,6 +931,7 @@
             isPipActive = false;
             settings.pipEnabled = false;
             saveSettings();
+            stopPipStream();
             releaseScreenWakeLock();
             updatePillUI();
             return;
@@ -880,10 +943,14 @@
             isPipActive = false;
             settings.pipEnabled = false;
             saveSettings();
+            stopPipStream();
             releaseScreenWakeLock();
             updatePillUI();
             return;
         }
+
+        ensurePipMedia();
+        pumpCanvasFrames(8, 35);
 
         if (pipVideo && pipVideo.paused) {
             var playPromise = pipVideo.play();
@@ -1010,77 +1077,81 @@
 
     function updateCardUI() {
         var card = document.getElementById("st-ml-float-card");
-        if (!card) { return; }
         var t = getTheme();
-
-        if (!settings.enabled) {
-            card.style.display = "none";
-        } else if (isGenerating || card.dataset.manualShow === "1") {
-            card.style.display = "block";
-        }
-
         var elapsed = isGenerating ? Math.floor((Date.now() - genStartTime) / 1000) : finalElapsedSec;
         if (isGenerating && elapsed > 0) {
             currentSpeed = Math.round(totalCharCount / elapsed);
         }
 
-        var titleEl = document.getElementById("st-ml-title-text");
-        var bodyEl = document.getElementById("st-ml-body");
-        var metaEl = document.getElementById("st-ml-meta");
-        var rightMetaEl = document.getElementById("st-ml-meta-right");
-        var dotEl = document.getElementById("st-ml-status-dot");
-        var shimmerEl = document.getElementById("st-ml-shimmer-bar");
+        if (card) {
+            if (!settings.enabled) {
+                card.style.display = "none";
+            } else if (isGenerating || card.dataset.manualShow === "1") {
+                card.style.display = "block";
+            }
 
-        var shortName = activeCharName.length > 7 ? (activeCharName.slice(0, 7) + "..") : activeCharName;
+            if (card.style.display === "block") {
+                var titleEl = document.getElementById("st-ml-title-text");
+                var bodyEl = document.getElementById("st-ml-body");
+                var metaEl = document.getElementById("st-ml-meta");
+                var rightMetaEl = document.getElementById("st-ml-meta-right");
+                var dotEl = document.getElementById("st-ml-status-dot");
+                var shimmerEl = document.getElementById("st-ml-shimmer-bar");
 
-        if (shimmerEl) {
-            shimmerEl.style.display = isGenerating ? "block" : "none";
-        }
+                var shortName = activeCharName.length > 7 ? (activeCharName.slice(0, 7) + "..") : activeCharName;
 
-        if (titleEl) {
-            if (isGenerating) {
-                titleEl.textContent = shortName + " 书写中 (" + elapsed + "s)";
-                titleEl.style.color = t.accentText;
-            } else if (justFinished) {
-                titleEl.textContent = "🎉 " + shortName + " 回复完成！";
-                titleEl.style.color = t.finishText;
-            } else {
-                titleEl.textContent = shortName + " · 预览待命";
-                titleEl.style.color = t.text;
+                if (shimmerEl) {
+                    shimmerEl.style.display = isGenerating ? "block" : "none";
+                }
+
+                if (titleEl) {
+                    if (isGenerating) {
+                        titleEl.textContent = shortName + " 书写中 (" + elapsed + "s)";
+                        titleEl.style.color = t.accentText;
+                    } else if (justFinished) {
+                        titleEl.textContent = "🎉 " + shortName + " 回复完成！";
+                        titleEl.style.color = t.finishText;
+                    } else {
+                        titleEl.textContent = shortName + " · 预览待命";
+                        titleEl.style.color = t.text;
+                    }
+                }
+
+                if (dotEl) {
+                    if (isGenerating) {
+                        dotEl.style.background = t.accent;
+                        dotEl.style.boxShadow = "0 0 8px " + t.accent;
+                        dotEl.classList.add("pulsing");
+                    } else if (justFinished) {
+                        dotEl.style.background = t.finishAccent;
+                        dotEl.style.boxShadow = "0 0 8px " + t.finishAccent;
+                        dotEl.classList.remove("pulsing");
+                    } else {
+                        dotEl.style.background = t.subText;
+                        dotEl.style.boxShadow = "none";
+                        dotEl.classList.remove("pulsing");
+                    }
+                }
+
+                if (bodyEl) {
+                    bodyEl.textContent = getDisplaySnippet();
+                }
+                if (metaEl) {
+                    metaEl.textContent = "已生成 " + totalCharCount + " 字";
+                }
+                if (rightMetaEl) {
+                    rightMetaEl.textContent = (isGenerating && currentSpeed > 0)
+                        ? ("⚡ " + currentSpeed + " 字/秒")
+                        : (settings.antiSpoiler ? "🙈 防剧透开启" : "零音轨 · 纯只读");
+                }
+
+                card.style.borderColor = justFinished ? t.finishAccent : t.border;
             }
         }
 
-        if (dotEl) {
-            if (isGenerating) {
-                dotEl.style.background = t.accent;
-                dotEl.style.boxShadow = "0 0 8px " + t.accent;
-                dotEl.classList.add("pulsing");
-            } else if (justFinished) {
-                dotEl.style.background = t.finishAccent;
-                dotEl.style.boxShadow = "0 0 8px " + t.finishAccent;
-                dotEl.classList.remove("pulsing");
-            } else {
-                dotEl.style.background = t.subText;
-                dotEl.style.boxShadow = "none";
-                dotEl.classList.remove("pulsing");
-            }
+        if (isPipActive || isModalOpen) {
+            drawPipCanvas();
         }
-
-        if (bodyEl) {
-            bodyEl.textContent = getDisplaySnippet();
-        }
-        if (metaEl) {
-            metaEl.textContent = "已生成 " + totalCharCount + " 字";
-        }
-        if (rightMetaEl) {
-            rightMetaEl.textContent = (isGenerating && currentSpeed > 0)
-                ? ("⚡ " + currentSpeed + " 字/秒")
-                : (settings.antiSpoiler ? "🙈 防剧透开启" : "零音轨 · 纯只读");
-        }
-
-        card.style.borderColor = justFinished ? t.finishAccent : t.border;
-
-        drawPipCanvas();
 
         if (docPipWindow && !docPipWindow.closed) {
             var dHead = docPipWindow.document.getElementById("st-doc-pip-head");
@@ -1584,29 +1655,91 @@
         buildExtensionSettingsPanel();
         applyThemeToDOM();
         updatePillUI();
-        ensurePipMedia();
-        bindFirstTouchPrewarm();
     }
 
-    function extractLatestGeneratingText() {
+    function isAnyViewVisible() {
+        if (isPipActive || isModalOpen) { return true; }
+        if (!settings.enabled) { return false; }
+        if (isGenerating) { return true; }
+        var card = document.getElementById("st-ml-float-card");
+        if (card && card.style.display === "block") { return true; }
+        return false;
+    }
+
+    function getLastMessageTextNode() {
+        var chat = document.getElementById("chat");
+        if (!chat) { return null; }
+        var node = chat.lastElementChild;
+        var steps = 0;
+        while (node && steps < 12) {
+            if (node.classList && node.classList.contains("mes")) {
+                return node.querySelector(".mes_text");
+            }
+            node = node.previousElementSibling;
+            steps++;
+        }
+        return null;
+    }
+
+    function extractLatestGeneratingText(force) {
         if (!isGenerating) { return; }
+        if (!isAnyViewVisible()) { return; }
+
         var now = Date.now();
-        if (now - lastExtractTime < 220) { return; }
+        if (!force && (now - lastExtractTime < 220)) { return; }
         lastExtractTime = now;
 
-        var chat = document.getElementById("chat");
-        if (!chat) { return; }
-        var messages = chat.querySelectorAll(".mes");
-        if (!messages || messages.length === 0) { return; }
-        var lastMes = messages[messages.length - 1];
-        var mesText = lastMes.querySelector(".mes_text");
+        var mesText = getLastMessageTextNode();
         if (!mesText) { return; }
 
-        var raw = extractCleanTextReadOnly(mesText);
-        totalCharCount = raw.length;
-        if (raw.length > 0) {
+        var rawText = mesText.textContent || "";
+        var rawLen = rawText.length;
+        var tailSig = rawLen > 48 ? rawText.slice(-48) : rawText;
+        if (!force && rawLen === lastRawLen && tailSig === lastRawTail) {
+            return;
+        }
+        lastRawLen = rawLen;
+        lastRawTail = tailSig;
+
+        if (settings.antiSpoiler) {
+            totalCharCount = rawLen;
+            return;
+        }
+
+        var cleaned = cleanStoryText(rawText);
+        totalCharCount = cleaned.length;
+        if (cleaned.length > 0) {
             var limit = settings.charLimit || 140;
-            latestSnippet = raw.length > limit ? ("..." + raw.slice(-limit)) : raw;
+            latestSnippet = cleaned.length > limit ? ("..." + cleaned.slice(-limit)) : cleaned;
+        }
+    }
+
+    function scheduleRenderUpdate(immediate) {
+        if (!isAnyViewVisible()) { return; }
+        var now = Date.now();
+        var elapsed = now - lastRenderTime;
+        if (immediate || elapsed >= 220) {
+            if (renderTimer) {
+                clearTimeout(renderTimer);
+                renderTimer = null;
+            }
+            lastRenderTime = now;
+            if (isGenerating) {
+                extractLatestGeneratingText(immediate);
+            }
+            updateCardUI();
+            return;
+        }
+        if (!renderTimer) {
+            renderTimer = setTimeout(function () {
+                renderTimer = null;
+                if (!isAnyViewVisible()) { return; }
+                lastRenderTime = Date.now();
+                if (isGenerating) {
+                    extractLatestGeneratingText(false);
+                }
+                updateCardUI();
+            }, 220 - elapsed);
         }
     }
 
@@ -1615,23 +1748,31 @@
             clearTimeout(hideCardTimer);
             hideCardTimer = null;
         }
+        if (renderTimer) {
+            clearTimeout(renderTimer);
+            renderTimer = null;
+        }
         activeCharName = detectCharacterName();
         isGenerating = true;
         justFinished = false;
         genStartTime = Date.now();
         finalElapsedSec = 0;
         currentSpeed = 0;
+        lastRawLen = -1;
+        lastRawTail = "";
         latestSnippet = "正在接收 " + activeCharName + " 的流式响应...";
         totalCharCount = 0;
         requestScreenWakeLock();
-        extractLatestGeneratingText();
-        updateCardUI();
+        scheduleRenderUpdate(true);
     }
 
     function stopGenerationState() {
         if (!isGenerating) { return; }
-        lastExtractTime = 0;
-        extractLatestGeneratingText();
+        if (renderTimer) {
+            clearTimeout(renderTimer);
+            renderTimer = null;
+        }
+        extractLatestGeneratingText(true);
         finalElapsedSec = Math.max(1, Math.floor((Date.now() - genStartTime) / 1000));
         isGenerating = false;
         justFinished = true;
@@ -1650,6 +1791,14 @@
         }
     }
 
+    function isStopBtnVisibleFast() {
+        var stopBtn = document.getElementById("mes_stop");
+        if (!stopBtn) { return false; }
+        if (stopBtn.style && stopBtn.style.display === "none") { return false; }
+        if (stopBtn.style && stopBtn.style.display && stopBtn.style.display !== "none") { return true; }
+        return stopBtn.offsetParent !== null;
+    }
+
     function bindTavernEvents() {
         try {
             var ctx = (window.SillyTavern && typeof window.SillyTavern.getContext === "function")
@@ -1660,8 +1809,12 @@
                 if (et.CHAT_CHANGED) {
                     ctx.eventSource.on(et.CHAT_CHANGED, function () {
                         justFinished = false;
+                        lastRawLen = -1;
+                        lastRawTail = "";
                         activeCharName = detectCharacterName();
-                        updateCardUI();
+                        if (isAnyViewVisible()) {
+                            updateCardUI();
+                        }
                     });
                 }
                 if (et.GENERATION_STARTED) {
@@ -1669,9 +1822,11 @@
                 }
                 if (et.STREAM_TOKEN_RECEIVED) {
                     ctx.eventSource.on(et.STREAM_TOKEN_RECEIVED, function () {
-                        if (!isGenerating) { startGenerationState(); }
-                        extractLatestGeneratingText();
-                        updateCardUI();
+                        if (!isGenerating) {
+                            startGenerationState();
+                            return;
+                        }
+                        scheduleRenderUpdate(false);
                     });
                 }
                 if (et.GENERATION_ENDED) {
@@ -1686,29 +1841,29 @@
         var chatEl = document.getElementById("chat");
         if (chatEl && window.MutationObserver) {
             var obs = new MutationObserver(function () {
-                if (!isGenerating) { return; }
-                extractLatestGeneratingText();
+                if (!isGenerating || !isAnyViewVisible()) { return; }
+                scheduleRenderUpdate(false);
             });
             obs.observe(chatEl, { childList: true, subtree: true, characterData: true });
         }
 
         if (uiTimer) { clearInterval(uiTimer); }
         uiTimer = setInterval(function () {
-            buildExtensionSettingsPanel();
-            var stopBtn = document.getElementById("mes_stop");
-            var stopVisible = stopBtn && stopBtn.offsetParent !== null && window.getComputedStyle(stopBtn).display !== "none";
+            if (!document.getElementById("st-ml-settings-drawer")) {
+                buildExtensionSettingsPanel();
+            }
+            var stopVisible = isStopBtnVisibleFast();
             if (stopVisible && !isGenerating) {
                 startGenerationState();
             } else if (!stopVisible && isGenerating && (Date.now() - genStartTime > 1800)) {
                 stopGenerationState();
             }
-            if (isGenerating) {
-                extractLatestGeneratingText();
-                updateCardUI();
+            if (isGenerating && isAnyViewVisible()) {
+                scheduleRenderUpdate(false);
             } else if (isPipActive || isModalOpen) {
                 drawPipCanvas();
             }
-        }, 600);
+        }, 1000);
     }
 
     function init() {
